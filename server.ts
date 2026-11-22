@@ -130,6 +130,7 @@ interface CentralStoreData {
   attendanceRecords?: any[];
   salaryRecords?: any[];
   vehiclePanels?: any[];
+  deletedTaskIds?: string[];
 }
 
 const DEFAULT_INITIAL_CITIES = [
@@ -191,13 +192,14 @@ function getInitialCentralStore(): CentralStoreData {
     vehicleCheckIns: [],
     standardJobs: [],
     carModels: [],
-    vehiclePanels: []
+    vehiclePanels: [],
+    deletedTaskIds: []
   };
 }
 
 let memoryCentralStore: CentralStoreData | null = null;
 
-const SERVER_TASK_META_REGEX = /\s*<!--META:(\{.*?\})-->\s*$/;
+const SERVER_TASK_META_REGEX = /\s*<!--META:([\s\S]*?)-->/g;
 
 function serializeServerTaskMetaToNotes(task: any): string {
   const baseNotes = String(task.notes || '').replace(SERVER_TASK_META_REGEX, '').trim();
@@ -221,14 +223,20 @@ function extractServerTaskMetaFromNotes(rawNotes?: string | null): {
   meta: Record<string, any>;
 } {
   if (!rawNotes) return { cleanNotes: '', meta: {} };
-  const match = String(rawNotes).match(SERVER_TASK_META_REGEX);
+  const rawStr = String(rawNotes);
   let meta: Record<string, any> = {};
-  if (match && match[1]) {
-    try {
-      meta = JSON.parse(match[1]);
-    } catch {}
+  const matches = Array.from(rawStr.matchAll(SERVER_TASK_META_REGEX));
+  for (const m of matches) {
+    if (m && m[1]) {
+      try {
+        const parsed = JSON.parse(m[1]);
+        if (parsed && typeof parsed === 'object') {
+          meta = { ...meta, ...parsed };
+        }
+      } catch {}
+    }
   }
-  const cleanNotes = String(rawNotes).replace(SERVER_TASK_META_REGEX, '').trim();
+  const cleanNotes = rawStr.replace(SERVER_TASK_META_REGEX, '').trim();
   return { cleanNotes, meta };
 }
 
@@ -700,15 +708,38 @@ function mergeArrayItems<T>(existingList: T[], incomingList: T[], getKey: (item:
   return Array.from(map.values());
 }
 
-function mergeJobCardRecords(existingCards: any[], incomingCards: any[]): any[] {
-  if (!Array.isArray(incomingCards) || incomingCards.length === 0) return existingCards || [];
-  if (!Array.isArray(existingCards) || existingCards.length === 0) return incomingCards || [];
+function stripDeletedTasksFromCards(cards: any[], deletedTaskIds?: string[]): any[] {
+  if (!Array.isArray(cards) || !Array.isArray(deletedTaskIds) || deletedTaskIds.length === 0) {
+    return Array.isArray(cards) ? cards : [];
+  }
+  const deletedSet = new Set(deletedTaskIds.map(id => String(id).toLowerCase().trim()).filter(Boolean));
+  if (deletedSet.size === 0) return cards;
+  return cards.map(card => {
+    if (!card || !Array.isArray(card.tasks)) return card;
+    const filtered = card.tasks.filter((t: any) => !t?.id || !deletedSet.has(String(t.id).toLowerCase().trim()));
+    return filtered.length === card.tasks.length ? card : { ...card, tasks: filtered };
+  });
+}
+
+function mergeJobCardRecords(existingCards: any[], incomingCards: any[], deletedTaskIds?: string[]): any[] {
+  const deletedSet = new Set((deletedTaskIds || []).map(id => String(id).toLowerCase().trim()).filter(Boolean));
+  const isDeleted = (t: any) => Boolean(t && t.id && deletedSet.has(String(t.id).toLowerCase().trim()));
+
+  if (!Array.isArray(incomingCards) || incomingCards.length === 0) {
+    return stripDeletedTasksFromCards(existingCards || [], deletedTaskIds);
+  }
+  if (!Array.isArray(existingCards) || existingCards.length === 0) {
+    return stripDeletedTasksFromCards(incomingCards || [], deletedTaskIds);
+  }
 
   const map = new Map<string, any>();
 
   for (const card of existingCards) {
     if (card && card.id) {
-      map.set(String(card.id).toLowerCase().trim(), card);
+      map.set(String(card.id).toLowerCase().trim(), {
+        ...card,
+        tasks: Array.isArray(card.tasks) ? card.tasks.filter((t: any) => !isDeleted(t)) : []
+      });
     }
   }
 
@@ -718,13 +749,16 @@ function mergeJobCardRecords(existingCards: any[], incomingCards: any[]): any[] 
     const existing = map.get(key);
 
     if (!existing) {
-      map.set(key, incCard);
+      map.set(key, {
+        ...incCard,
+        tasks: Array.isArray(incCard.tasks) ? incCard.tasks.filter((t: any) => !isDeleted(t)) : []
+      });
       continue;
     }
 
-    // Merge tasks
-    const existingTasks = Array.isArray(existing.tasks) ? existing.tasks : [];
-    const incomingTasks = Array.isArray(incCard.tasks) ? incCard.tasks : [];
+    // Merge tasks (strictly dropping any tombstoned/deleted task IDs)
+    const existingTasks = (Array.isArray(existing.tasks) ? existing.tasks : []).filter((t: any) => !isDeleted(t));
+    const incomingTasks = (Array.isArray(incCard.tasks) ? incCard.tasks : []).filter((t: any) => !isDeleted(t));
 
     const taskMap = new Map<string, any>();
     for (const et of existingTasks) {
@@ -776,9 +810,11 @@ function mergeJobCardRecords(existingCards: any[], incomingCards: any[]): any[] 
       }
     }
 
-    // Remaining existing tasks
+    // Remaining existing tasks (only non-deleted ones remain in taskMap)
     for (const et of taskMap.values()) {
-      mergedTasks.push(et);
+      if (!isDeleted(et)) {
+        mergedTasks.push(et);
+      }
     }
 
     const statusPriority: Record<string, number> = {
@@ -2340,6 +2376,19 @@ Return valid JSON ONLY.`;
           // 2. Job Cards & Tasks
           const { data: supaCards } = await client.from('job_cards').select('*');
           const { data: supaTasks } = await client.from('job_tasks').select('*');
+          const storeDeletedTaskSet = new Set(
+            (Array.isArray(store.deletedTaskIds) ? store.deletedTaskIds : [])
+              .map((id: any) => String(id).toLowerCase().trim())
+              .filter(Boolean)
+          );
+          if (Array.isArray(supaTasks) && storeDeletedTaskSet.size > 0) {
+            const staleDeletedIds = supaTasks
+              .filter((t: any) => t && t.id && storeDeletedTaskSet.has(String(t.id).toLowerCase().trim()))
+              .map((t: any) => String(t.id));
+            if (staleDeletedIds.length > 0) {
+              client.from('job_tasks').delete().in('id', staleDeletedIds).then(() => {}, () => {});
+            }
+          }
           if (supaCards && supaCards.length > 0) {
             const mappedCards = supaCards.map((c: any) => {
               // Extract vehicle fields
@@ -2381,16 +2430,22 @@ Return valid JSON ONLY.`;
               }
 
               const cardIdStr = String(c.id || c.job_card_id || c.jobCardId);
-              const relTasks = (supaTasks || []).filter((t: any) => String(t.job_card_id || t.jobCardId) === cardIdStr);
+              const relTasks = (supaTasks || []).filter((t: any) =>
+                String(t.job_card_id || t.jobCardId) === cardIdStr &&
+                (!t.id || !storeDeletedTaskSet.has(String(t.id).toLowerCase().trim()))
+              );
 
               // Merge rowTasks (JSON from job_cards) and relTasks (from job_tasks table)
               const taskMap = new Map<string, any>();
               for (const t of rowTasks) {
-                if (t && t.id) taskMap.set(String(t.id).toLowerCase().trim(), t);
+                if (t && t.id && !storeDeletedTaskSet.has(String(t.id).toLowerCase().trim())) {
+                  taskMap.set(String(t.id).toLowerCase().trim(), t);
+                }
               }
               for (const t of relTasks) {
                 if (!t || !t.id) continue;
                 const k = String(t.id).toLowerCase().trim();
+                if (storeDeletedTaskSet.has(k)) continue;
                 const existingTask = taskMap.get(k);
                 if (!existingTask) {
                   taskMap.set(k, t);
@@ -2538,7 +2593,7 @@ Return valid JSON ONLY.`;
                 estimatedCompletionDate: c.estimated_completion_date || c.estimatedCompletionDate
               };
             });
-            store.jobCards = mergeJobCardRecords(store.jobCards, mappedCards);
+            store.jobCards = mergeJobCardRecords(store.jobCards, mappedCards, store.deletedTaskIds);
           }
 
           // 3. Cities
@@ -2894,6 +2949,7 @@ Return valid JSON ONLY.`;
               const taskRows: any[] = [];
               for (const c of store.jobCards || []) {
                 for (const t of c.tasks || []) {
+                  if (!t || !t.id || storeDeletedTaskSet.has(String(t.id).toLowerCase().trim())) continue;
                   taskRows.push({
                     id: t.id,
                     job_card_id: c.id,
@@ -2959,6 +3015,10 @@ Return valid JSON ONLY.`;
         }
       }
 
+      if (Array.isArray(store.deletedTaskIds) && store.deletedTaskIds.length > 0) {
+        store.jobCards = stripDeletedTasksFromCards(store.jobCards, store.deletedTaskIds);
+      }
+
       res.json({ success: true, store });
     } catch (err: any) {
       console.error('[CENTRAL_STORE] GET error:', err);
@@ -2969,13 +3029,33 @@ Return valid JSON ONLY.`;
   app.post('/api/central/store', async (req, res) => {
     try {
       const currentStore = loadCentralStore();
-      const { employees, jobCards, cities, workshops, vendors, vehicleCheckIns, standardJobs, carModels, jobCardHistory, inventoryItems, deliveryRecords, purchaseOrders, workshopExpenses, attendanceRecords, salaryRecords, vehiclePanels } = req.body;
+      const { employees, jobCards, cities, workshops, vendors, vehicleCheckIns, standardJobs, carModels, jobCardHistory, inventoryItems, deliveryRecords, purchaseOrders, workshopExpenses, attendanceRecords, salaryRecords, vehiclePanels, deletedTaskIds } = req.body;
+
+      // Merge deleted task tombstones FIRST so subsequent jobCards merge & Supabase upserts never resurrect removed tasks
+      const existingDeletedIds = Array.isArray(currentStore.deletedTaskIds) ? currentStore.deletedTaskIds : [];
+      const incomingDeletedIds = Array.isArray(deletedTaskIds) ? deletedTaskIds.map(String).filter(Boolean) : [];
+      if (incomingDeletedIds.length > 0) {
+        const seenDel = new Set(existingDeletedIds.map(id => String(id).toLowerCase().trim()));
+        const mergedDel = [...existingDeletedIds];
+        for (const id of incomingDeletedIds) {
+          const norm = id.toLowerCase().trim();
+          if (norm && !seenDel.has(norm)) {
+            seenDel.add(norm);
+            mergedDel.push(id);
+          }
+        }
+        currentStore.deletedTaskIds = mergedDel.length > 1000 ? mergedDel.slice(mergedDel.length - 1000) : mergedDel;
+      } else {
+        currentStore.deletedTaskIds = existingDeletedIds;
+      }
 
       if (Array.isArray(employees) && employees.length > 0) {
         currentStore.employees = mergeArrayItems(currentStore.employees, employees, e => e.id || e.email || e.loginId || e.name);
       }
       if (Array.isArray(jobCards) && jobCards.length > 0) {
-        currentStore.jobCards = mergeJobCardRecords(currentStore.jobCards, jobCards);
+        currentStore.jobCards = mergeJobCardRecords(currentStore.jobCards, jobCards, currentStore.deletedTaskIds);
+      } else if (incomingDeletedIds.length > 0) {
+        currentStore.jobCards = stripDeletedTasksFromCards(currentStore.jobCards, currentStore.deletedTaskIds);
       }
       if (Array.isArray(cities) && cities.length > 0) {
         currentStore.cities = mergeArrayItems(currentStore.cities, cities, c => c.id || c.name);
@@ -3072,6 +3152,13 @@ Return valid JSON ONLY.`;
             }).then(() => {}, () => {});
           }
         }
+        const postDeletedTaskSet = new Set(
+          (currentStore.deletedTaskIds || []).map((id: any) => String(id).toLowerCase().trim()).filter(Boolean)
+        );
+        if (incomingDeletedIds.length > 0) {
+          client.from('job_tasks').delete().in('id', incomingDeletedIds).then(() => {}, () => {});
+        }
+
         // Job Cards & Tasks
         if (Array.isArray(jobCards) && jobCards.length > 0) {
           for (const card of jobCards) {
@@ -3124,6 +3211,7 @@ Return valid JSON ONLY.`;
 
             if (Array.isArray(card.tasks) && card.tasks.length > 0) {
               for (const t of card.tasks) {
+                if (!t || !t.id || postDeletedTaskSet.has(String(t.id).toLowerCase().trim())) continue;
                 const encodedNotes = serializeServerTaskMetaToNotes(t);
                 const parsedCompleted = t.completedAt ? new Date(t.completedAt) : null;
                 const isoCompletedAt = parsedCompleted && !isNaN(parsedCompleted.getTime())

@@ -22,7 +22,8 @@ import {
   getAuthUser, saveAuthUser,
   getActiveWorkshopId, setActiveWorkshopId,
   serializeTaskMetaToNotes, extractTaskMetaFromNotes,
-  healJobCardRecord, sanitizeGateCheckInId
+  healJobCardRecord, sanitizeGateCheckInId,
+  getDeletedTaskIds, recordDeletedTaskIds, isTaskIdDeleted
 } from './storage';
 import { INITIAL_CITIES, INITIAL_WORKSHOPS } from './mockData';
 import { JobCard, JobTask, JobCardStatus, VehicleCheckIn, CarModelRecord, StandardJob, Employee, City, Workshop, Vendor, JobCardHistoryRecord, InventoryItem, DeliveryRecord, PurchaseOrder, WorkshopExpense, AttendanceRecord, SalaryRecord } from '../types';
@@ -73,7 +74,14 @@ export function updateSyncHealth(partial: Partial<SyncHealth>) {
 let lastProcessedServerStoreSignature = '';
 let lastPushedLocalStoreSignature = '';
 
-export function mergeJobCardsWithLocal(remoteCards: JobCard[], localCards: JobCard[]): JobCard[] {
+export function mergeJobCardsWithLocal(remoteCards: JobCard[], localCards: JobCard[], extraDeletedTaskIds?: string[]): JobCard[] {
+  const deletedTaskIdSet = new Set<string>(
+    [...getDeletedTaskIds(), ...(Array.isArray(extraDeletedTaskIds) ? extraDeletedTaskIds : [])]
+      .map(id => String(id).toLowerCase().trim())
+      .filter(Boolean)
+  );
+  const isDeletedTask = (t: any) => Boolean(t && t.id && deletedTaskIdSet.has(String(t.id).toLowerCase().trim()));
+
   const localMap = new Map<string, JobCard>();
   for (const card of localCards) {
     if (card && card.id) {
@@ -89,15 +97,18 @@ export function mergeJobCardsWithLocal(remoteCards: JobCard[], localCards: JobCa
     const localCard = localMap.get(cardId);
 
     if (!localCard) {
-      mergedList.push(remoteCard);
+      mergedList.push({
+        ...remoteCard,
+        tasks: Array.isArray(remoteCard.tasks) ? remoteCard.tasks.filter(t => !isDeletedTask(t)) : []
+      });
       continue;
     }
 
-    // Merge tasks
+    // Merge tasks (excluding any explicitly deleted task tombstones)
     const localTasksMap = new Map<string, JobTask>();
     if (Array.isArray(localCard.tasks)) {
       for (const lt of localCard.tasks) {
-        if (lt && lt.id) {
+        if (lt && lt.id && !isDeletedTask(lt)) {
           localTasksMap.set(String(lt.id), lt);
         }
       }
@@ -106,6 +117,7 @@ export function mergeJobCardsWithLocal(remoteCards: JobCard[], localCards: JobCa
     const mergedTasks: JobTask[] = [];
     if (Array.isArray(remoteCard.tasks)) {
       for (const rt of remoteCard.tasks) {
+        if (!rt || !rt.id || isDeletedTask(rt)) continue;
         const rtId = String(rt.id);
         const lt = localTasksMap.get(rtId);
         if (!lt) {
@@ -523,9 +535,14 @@ export async function syncFromSupabase(): Promise<SyncResult> {
           verifyAndUpdateAuthUserWorkshop(merged, 'Central Store');
         }
 
+        const serverDeletedTaskIds = Array.isArray(store.deletedTaskIds) ? store.deletedTaskIds : [];
+        if (serverDeletedTaskIds.length > 0) {
+          recordDeletedTaskIds(serverDeletedTaskIds, true);
+        }
+
         const serverJobCards = Array.isArray(store.jobCards) ? store.jobCards : [];
         const currentLocalJobCards = getAllJobCards();
-        const mergedJobCards = mergeJobCardsWithLocal(serverJobCards, currentLocalJobCards);
+        const mergedJobCards = mergeJobCardsWithLocal(serverJobCards, currentLocalJobCards, serverDeletedTaskIds);
         if (mergedJobCards.length > 0) {
           saveJobCards(mergedJobCards, true);
           jobCardsSynced = mergedJobCards.length;
@@ -1211,6 +1228,14 @@ export async function syncFromSupabase(): Promise<SyncResult> {
         };
       });
 
+      // Opportunistically clean up any deleted task rows that still exist in Supabase job_tasks
+      const staleRemoteDeletedIds = (jobTasks || [])
+        .filter((t: any) => t && t.id && isTaskIdDeleted(t.id))
+        .map((t: any) => String(t.id));
+      if (staleRemoteDeletedIds.length > 0) {
+        client.from('job_tasks').delete().in('id', staleRemoteDeletedIds).then(() => {}, () => {});
+      }
+
       const currentLocal = getAllJobCards();
       const mergedCards = mergeJobCardsWithLocal(supaCards, currentLocal);
 
@@ -1804,6 +1829,7 @@ export async function pushLocalDataToSupabase(): Promise<{
 
     if (Array.isArray(card.tasks) && card.tasks.length > 0) {
       for (const t of card.tasks) {
+        if (!t || !t.id || isTaskIdDeleted(t.id)) continue;
         const encodedNotes = serializeTaskMetaToNotes(t);
         const parsedCompleted = t.completedAt ? new Date(t.completedAt) : null;
         const isoCompletedAt = parsedCompleted && !isNaN(parsedCompleted.getTime())

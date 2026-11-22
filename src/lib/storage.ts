@@ -194,6 +194,7 @@ const STORAGE_KEYS = {
   ACTIVE_WORKSHOP: 'fixocar_active_workshop_v4',
   VEHICLE_PANELS: 'fixocar_vehicle_panels_v4',
   DELETED_STANDARD_JOB_IDS: 'fixocar_deleted_std_jobs_v4',
+  DELETED_TASK_IDS: 'fixocar_deleted_task_ids_v4',
 };
 
 // Global active workshop observer context helpers
@@ -254,13 +255,89 @@ function notifyStoreChange() {
   }
 }
 
-function notifyCentralServer(key: string, data: any) {
+function notifyCentralServer(key: string, data: any, extraPayload?: Record<string, any>) {
   if (typeof window === 'undefined') return;
   fetchCentralApi('/api/central/store', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ [key]: data })
+    body: JSON.stringify({ [key]: data, ...(extraPayload || {}) })
   }).catch(() => {});
+}
+
+let memoryDeletedTaskIdsCache: string[] | null = null;
+let memoryDeletedTaskIdSet: Set<string> | null = null;
+
+function rebuildDeletedTaskSet(list: string[]) {
+  memoryDeletedTaskIdsCache = list;
+  memoryDeletedTaskIdSet = new Set(list.map(id => String(id).toLowerCase().trim()).filter(Boolean));
+}
+
+export function getDeletedTaskIds(): string[] {
+  if (memoryDeletedTaskIdsCache) return memoryDeletedTaskIdsCache;
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.DELETED_TASK_IDS);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const list = Array.isArray(parsed) ? parsed.map(String).filter(Boolean) : [];
+    rebuildDeletedTaskSet(list);
+    return list;
+  } catch {
+    rebuildDeletedTaskSet([]);
+    return [];
+  }
+}
+
+export function isTaskIdDeleted(taskId?: string | null): boolean {
+  if (!taskId) return false;
+  if (!memoryDeletedTaskIdSet) {
+    getDeletedTaskIds();
+  }
+  return Boolean(memoryDeletedTaskIdSet?.has(String(taskId).toLowerCase().trim()));
+}
+
+export function recordDeletedTaskIds(ids: string[], skipPush = false): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) return getDeletedTaskIds();
+  const existing = getDeletedTaskIds();
+  const seen = new Set(existing.map(id => String(id).toLowerCase().trim()));
+  const newlyAdded: string[] = [];
+  const merged = [...existing];
+
+  for (const rawId of ids) {
+    const clean = String(rawId || '').trim();
+    if (!clean) continue;
+    const norm = clean.toLowerCase();
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      merged.push(clean);
+      newlyAdded.push(clean);
+    }
+  }
+
+  // Cap tombstone history at the most recent 1000 deleted task IDs
+  const trimmed = merged.length > 1000 ? merged.slice(merged.length - 1000) : merged;
+  rebuildDeletedTaskSet(trimmed);
+
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(STORAGE_KEYS.DELETED_TASK_IDS, JSON.stringify(trimmed));
+    } catch {}
+  }
+
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+  if (!skipPush && !isOffline && newlyAdded.length > 0) {
+    notifyCentralServer('deletedTaskIds', trimmed);
+
+    const client = getSupabaseClient();
+    if (client) {
+      client.from('job_tasks').delete().in('id', newlyAdded).then(({ error }) => {
+        if (error) {
+          console.warn('[SUPABASE] Failed to delete removed job_tasks:', error.message);
+        }
+      });
+    }
+  }
+
+  return trimmed;
 }
 
 export function normalizeRegNo(reg?: string | null): string {
@@ -962,7 +1039,8 @@ export function saveJobCards(cards: JobCard[], skipPush = false) {
         m.addToOfflineQueue('jobCardUpdate');
       });
     } else {
-      notifyCentralServer('jobCards', healedCards);
+      const deletedTaskIds = getDeletedTaskIds();
+      notifyCentralServer('jobCards', healedCards, deletedTaskIds.length > 0 ? { deletedTaskIds } : undefined);
     }
   }
 
@@ -1037,6 +1115,7 @@ export function saveJobCards(cards: JobCard[], skipPush = false) {
         for (const card of healedCards) {
           if (card.tasks && card.tasks.length > 0) {
             for (const t of card.tasks) {
+              if (!t || !t.id || isTaskIdDeleted(t.id)) continue;
               const encodedNotes = serializeTaskMetaToNotes(t);
               const parsedCompleted = t.completedAt ? new Date(t.completedAt) : null;
               const isoCompletedAt = parsedCompleted && !isNaN(parsedCompleted.getTime())
@@ -1129,6 +1208,11 @@ export function deleteJobCard(id: string): boolean {
   const cards = getAllJobCards();
   const cardToDelete = cards.find(c => c.id === id);
   if (!cardToDelete) return false;
+
+  const taskIdsToDelete = (cardToDelete.tasks || []).map(t => t.id).filter(Boolean);
+  if (taskIdsToDelete.length > 0) {
+    recordDeletedTaskIds(taskIdsToDelete);
+  }
 
   const updatedCards = cards.filter(c => c.id !== id);
   saveJobCards(updatedCards);
@@ -1404,6 +1488,15 @@ export function updateJobCard(id: string, updater: (prev: JobCard) => JobCard) {
       });
     });
 
+    // 4. Detect removed tasks so tombstones prevent background sync / central store / Supabase from resurrecting them
+    const newTaskIdSet = new Set((newCard.tasks || []).map(t => String(t.id).toLowerCase().trim()));
+    const removedTaskIds = (oldCard.tasks || [])
+      .filter(ot => ot && ot.id && !newTaskIdSet.has(String(ot.id).toLowerCase().trim()))
+      .map(ot => String(ot.id));
+    if (removedTaskIds.length > 0) {
+      recordDeletedTaskIds(removedTaskIds);
+    }
+
     saveJobCards(cards);
   }
 }
@@ -1664,12 +1757,17 @@ export function deleteJobCardTask(jobCardId: string, taskId: string) {
 export function deleteJobCardPanelTasks(jobCardId: string, panelKey: string) {
   if (!panelKey) return;
   const pKeyLower = panelKey.toLowerCase();
+  const pKeyWords = pKeyLower.replace(/_/g, ' ').trim();
   updateJobCard(jobCardId, (card) => {
     return {
       ...card,
       tasks: (card.tasks || []).filter(task => {
-        if (task.category !== 'PAINT') return true;
+        const isPanelTask = task.category === 'PAINT' || task.category === 'DENTING' || Boolean(task.panelKey) || Boolean(task.paintScope);
+        if (!isPanelTask) return true;
         if (task.panelKey && task.panelKey.toLowerCase() === pKeyLower) {
+          return false;
+        }
+        if (task.panelNameEn && task.panelNameEn.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === pKeyWords) {
           return false;
         }
         return true;

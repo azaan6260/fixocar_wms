@@ -379,17 +379,20 @@ export function jobCardPanelReducer(
 
     case 'REMOVE_PANEL': {
       const { panelId, scopeCategory = 'ALL' } = action.payload;
+      const panelIdLower = panelId.toLowerCase();
 
       const updatedTasks = currentTasks.filter(t => {
-        if (t.category !== 'PAINT') return true;
-        const matchesPanel = (t.panelKey && t.panelKey.toLowerCase() === panelId.toLowerCase()) ||
-                             matchTaskToPanelDef(t)?.id === panelId;
+        const isPanelTask = t.category === 'PAINT' || t.category === 'DENTING' || Boolean(t.panelKey) || Boolean(t.paintScope);
+        if (!isPanelTask) return true;
+        const matchesPanel = (t.panelKey && t.panelKey.toLowerCase() === panelIdLower) ||
+                             matchTaskToPanelDef(t)?.id?.toLowerCase() === panelIdLower;
         if (!matchesPanel) return true;
 
         if (scopeCategory === 'ALL') {
-          return false; // Remove all tasks for this panel
+          return false; // Remove all tasks (paint + denting) for this panel
         }
 
+        if (t.category !== 'PAINT') return true;
         const taskCat = getPaintScopeCategory(t.paintScope);
         if (taskCat === scopeCategory) {
           return false; // Remove only the specified scope category (e.g. only INSIDE or only OUTER)
@@ -417,21 +420,25 @@ export function jobCardPanelReducer(
 
       Object.keys(updatedInspections).forEach(panelId => {
         const inspection = updatedInspections[panelId];
+        const panelIdLower = panelId.toLowerCase();
+
+        const allPanelMatchingTasks = workingTasks.filter(t => {
+          const isPanelTask = t.category === 'PAINT' || t.category === 'DENTING' || Boolean(t.panelKey) || Boolean(t.paintScope);
+          if (!isPanelTask) return false;
+          return (t.panelKey && t.panelKey.toLowerCase() === panelIdLower) ||
+                 matchTaskToPanelDef(t)?.id?.toLowerCase() === panelIdLower;
+        });
+
+        if (!inspection || !inspection.selected) {
+          // Remove ALL panel tasks (PAINT, DENTING, or panelKey-linked) for deselected panel
+          workingTasks = workingTasks.filter(t => !allPanelMatchingTasks.some(mt => mt.id === t.id));
+          return;
+        }
+
         const panelDef = allKnownPanels.find(p => p.id === panelId);
         if (!panelDef) return;
 
-        const matchingTasks = workingTasks.filter(t =>
-          t.category === 'PAINT' && (
-            (t.panelKey && t.panelKey.toLowerCase() === panelId.toLowerCase()) ||
-            matchTaskToPanelDef(t)?.id === panelId
-          )
-        );
-
-        if (!inspection.selected) {
-          // Remove all tasks for deselected panel
-          workingTasks = workingTasks.filter(t => !matchingTasks.some(mt => mt.id === t.id));
-          return;
-        }
+        const matchingTasks = allPanelMatchingTasks.filter(t => t.category === 'PAINT');
 
         const scope = inspection.paintScope || 'FULL_OUTER';
         const rates = getPanelEnvironmentRates(panelDef, freshJobs, isCars24, scope);
