@@ -10,6 +10,7 @@ import {
   StandardHSN 
 } from '../lib/hsnData';
 import { updateJobCardGSTInvoice } from '../lib/storage';
+import { isTaskBillable, splitGstAmount } from '../lib/invoiceMetrics';
 import { 
   FileText, 
   Printer, 
@@ -89,13 +90,15 @@ export function GSTInvoiceView({
     const items: InvoiceLineItem[] = [];
 
     card.tasks.forEach((task) => {
-      // Skip customer rejected tasks
-      if (task.isCustomerApproved === false) return;
+      // Skip customer-rejected and unapproved additional work tasks
+      if (!isTaskBillable(task)) return;
 
       // Labor Task
       const taskItemId = `task-${task.id}`;
       const savedTaskTax = itemTaxMap[taskItemId];
       const defaultTaskHsn = getDefaultHSNForCategory(task.category, false);
+      const taskGstRate = savedTaskTax?.gstRate ?? task.gstRate ?? defaultTaskHsn.rate;
+      const taskSplit = splitGstAmount(task.customerPrice || 0, taskGstRate, task.isTaxInclusive);
 
       items.push({
         id: taskItemId,
@@ -103,10 +106,10 @@ export function GSTInvoiceView({
         title: task.title + (task.isAdditionalWork ? ' (Additional Repair Work)' : ''),
         category: task.category,
         quantity: 1,
-        unitPrice: task.customerPrice,
-        taxableValue: task.customerPrice,
+        unitPrice: taskSplit.taxable,
+        taxableValue: taskSplit.taxable,
         hsnCode: savedTaskTax?.hsnCode || task.hsnCode || defaultTaskHsn.code,
-        gstRate: savedTaskTax?.gstRate ?? task.gstRate ?? defaultTaskHsn.rate
+        gstRate: taskGstRate
       });
 
       // Parts in Task (from task.requisitions or task.partsList)
@@ -116,10 +119,10 @@ export function GSTInvoiceView({
             const reqItemId = `req-${req.id}`;
             const savedReqTax = itemTaxMap[reqItemId];
             const defaultPartHsn = getDefaultHSNForCategory(task.category, true);
-            const uPrice = req.approvedPrice && req.quantity > 0 
-              ? Math.round(req.approvedPrice / req.quantity) 
-              : (req.suggestedPrice || 0);
-            const taxVal = req.approvedPrice || (uPrice * req.quantity);
+            const partGstRate = savedReqTax?.gstRate ?? req.gstRate ?? defaultPartHsn.rate;
+            const rawVal = req.approvedPrice || (req.suggestedPrice || 0) * req.quantity;
+            const partSplit = splitGstAmount(rawVal, partGstRate, req.isTaxInclusive);
+            const uPrice = req.quantity > 0 ? partSplit.taxable / req.quantity : partSplit.taxable;
 
             items.push({
               id: reqItemId,
@@ -129,9 +132,9 @@ export function GSTInvoiceView({
               partNumber: req.partNumber,
               quantity: req.quantity,
               unitPrice: uPrice,
-              taxableValue: taxVal,
+              taxableValue: partSplit.taxable,
               hsnCode: savedReqTax?.hsnCode || req.hsnCode || defaultPartHsn.code,
-              gstRate: savedReqTax?.gstRate ?? req.gstRate ?? defaultPartHsn.rate
+              gstRate: partGstRate
             });
           }
         });
@@ -140,8 +143,10 @@ export function GSTInvoiceView({
           const partItemId = `part-${p.id}`;
           const savedPartTax = itemTaxMap[partItemId];
           const defaultPartHsn = getDefaultHSNForCategory(task.category, true);
-          const uPrice = p.unitPrice || 0;
-          const taxVal = p.totalPrice || (uPrice * p.quantity);
+          const partGstRate = savedPartTax?.gstRate ?? p.gstRate ?? defaultPartHsn.rate;
+          const rawVal = p.totalPrice || (p.unitPrice || 0) * p.quantity;
+          const partSplit = splitGstAmount(rawVal, partGstRate, p.isTaxInclusive);
+          const uPrice = p.quantity > 0 ? partSplit.taxable / p.quantity : partSplit.taxable;
 
           items.push({
             id: partItemId,
@@ -151,9 +156,9 @@ export function GSTInvoiceView({
             partNumber: p.partNumber,
             quantity: p.quantity,
             unitPrice: uPrice,
-            taxableValue: taxVal,
+            taxableValue: partSplit.taxable,
             hsnCode: savedPartTax?.hsnCode || p.hsnCode || defaultPartHsn.code,
-            gstRate: savedPartTax?.gstRate ?? p.gstRate ?? defaultPartHsn.rate
+            gstRate: partGstRate
           });
         });
       }

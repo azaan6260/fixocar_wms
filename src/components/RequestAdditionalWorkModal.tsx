@@ -200,13 +200,21 @@ export function RequestAdditionalWorkModal({
         capturedByEmployeeName: empName,
       });
       setPhotoUrl(uploaded.url);
-      const kb = (uploaded as any).fileSizeBytes ? Math.round((uploaded as any).fileSizeBytes / 1024) : 185;
-      setPhotoStats(`Compressed & Saved (${kb} KB)`);
+      const kb = uploaded.fileSize ? Math.round(uploaded.fileSize / 1024) : 0;
+      const saved = uploaded.compressionRatio ? ` · Saved ${uploaded.compressionRatio}%` : '';
+      setPhotoStats(kb > 0 ? `Saved to Cloud (${kb} KB${saved})` : 'Saved to Cloud Storage');
     } catch (err) {
       try {
-        const compressed = await compressImage(file, { maxWidth: 1280, maxHeight: 1280, quality: 0.78 });
-        setPhotoUrl(compressed.dataUrl);
-        setPhotoStats(`Compressed (${Math.round(compressed.compressedSize / 1024)} KB)`);
+        const compressed = await compressImage(file, {
+          maxWidth: 1280,
+          maxHeight: 1280,
+          quality: 0.76,
+          includeDataUrl: true
+        });
+        if (compressed.dataUrl) {
+          setPhotoUrl(compressed.dataUrl);
+          setPhotoStats(`Compressed (${Math.round(compressed.compressedSize / 1024)} KB · Saved ${compressed.compressionRatio}%)`);
+        }
       } catch {
         // ignore
       }
@@ -451,17 +459,41 @@ export function RequestAdditionalWorkModal({
 
         {submitted ? (
           <div className="py-10 text-center space-y-3">
-            <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center mx-auto text-2xl font-black animate-bounce">
+            <div className="w-16 h-16 rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/40 flex items-center justify-center mx-auto text-2xl font-black">
               <Check className="w-8 h-8" />
             </div>
-            <h4 className="font-black text-lg text-white">Additional Work Request Sent to Manager!</h4>
+            <h4 className="font-black text-lg text-white">Concern & Additional Work Request Sent!</h4>
             <p className="text-xs text-slate-300 max-w-md mx-auto leading-relaxed">
-              Your photo/video evidence and explanation have been sent to the Floor Manager. Once reviewed and approved, the tasks will be allotted to you and you will receive a sound notification to proceed.
+              {isCars24
+                ? 'Logged on the Job Card. Manager will add estimated cost and approve directly (Cars24 fleet — no customer approval wait).'
+                : 'Logged on the Job Card. Manager will add estimated cost and notify the customer for approval before you proceed.'}
             </p>
           </div>
         ) : (
           <form onSubmit={handleSubmitRequest} className="space-y-4 text-xs">
-            
+            {/* Approval Routing Banner */}
+            <div
+              className={`p-3 rounded-xl border text-[11px] flex items-start gap-2.5 ${
+                isCars24
+                  ? 'bg-sky-500/10 border-sky-500/30 text-sky-200'
+                  : 'bg-blue-500/10 border-blue-500/30 text-blue-200'
+              }`}
+            >
+              <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5 text-sky-400" />
+              <div className="leading-snug">
+                <strong className="text-white block">
+                  {isCars24
+                    ? 'Cars24 Fleet Flow: Manager Approval Only'
+                    : 'Retail Customer Flow: Estimate + Customer Approval'}
+                </strong>
+                <span>
+                  {isCars24
+                    ? 'Step 1: You raise concern & photo/video -> Step 2: Manager adds estimate & approves directly -> You get notified to start.'
+                    : 'Step 1: You raise concern & photo/video -> Step 2: Manager adds estimate -> Step 3: Customer is notified to approve -> You get notified to start.'}
+                </span>
+              </div>
+            </div>
+
             {/* STEP 1: PHOTO & VIDEO EVIDENCE UPLOAD */}
             <div className="p-3.5 rounded-2xl bg-slate-800/70 border border-amber-500/30 space-y-3">
               <div className="flex items-center justify-between">

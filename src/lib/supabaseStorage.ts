@@ -124,7 +124,7 @@ export async function uploadProofMedia(params: UploadProofMediaParams): Promise<
   if (mediaType === 'image') {
     try {
       if (onProgress) onProgress(25);
-      const comp = await compressImage(file, { maxWidth: 1600, maxHeight: 1600, quality: 0.82 });
+      const comp = await compressImage(file, { maxWidth: 1280, maxHeight: 1280, quality: 0.78 });
       uploadBlob = comp.blob;
       originalSize = comp.originalSize;
       compressedSize = comp.compressedSize;
@@ -135,7 +135,7 @@ export async function uploadProofMedia(params: UploadProofMediaParams): Promise<
   } else if (mediaType === 'video') {
     try {
       if (onProgress) onProgress(25);
-      const comp = await compressVideo(file, { targetBitrate: 1000000 });
+      const comp = await compressVideo(file, { targetBitrate: 850000 });
       uploadBlob = comp.blob;
       originalSize = comp.originalSize;
       compressedSize = comp.compressedSize;
@@ -145,8 +145,18 @@ export async function uploadProofMedia(params: UploadProofMediaParams): Promise<
     }
   }
 
-  const cleanFileName = fileName || (file instanceof File ? file.name : `proof_${Date.now()}.${mediaType === 'video' ? 'mp4' : 'jpg'}`);
-  const contentType = uploadBlob.type || (mediaType === 'video' ? 'video/mp4' : 'image/jpeg');
+  const resolvedExt =
+    mediaType === 'image'
+      ? uploadBlob.type === 'image/webp'
+        ? 'webp'
+        : uploadBlob.type === 'image/png'
+          ? 'png'
+          : 'jpg'
+      : uploadBlob.type.includes('webm')
+        ? 'webm'
+        : 'mp4';
+  const cleanFileName = fileName || (file instanceof File ? file.name : `proof_${Date.now()}.${resolvedExt}`);
+  const contentType = uploadBlob.type || (mediaType === 'video' ? 'video/mp4' : 'image/webp');
 
   // Try direct Supabase client upload first if available
   const supabase = getSupabaseClient();
@@ -154,8 +164,7 @@ export async function uploadProofMedia(params: UploadProofMediaParams): Promise<
   let storagePath = '';
 
   const safeJobCardId = String(jobCardId).replace(/[^a-zA-Z0-9_-]/g, '_');
-  const ext = cleanFileName.includes('.') ? cleanFileName.split('.').pop() : (mediaType === 'video' ? 'mp4' : 'jpg');
-  storagePath = `${safeJobCardId}/${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${ext}`;
+  storagePath = `${safeJobCardId}/${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${resolvedExt}`;
 
   let uploadedDirectly = false;
 
