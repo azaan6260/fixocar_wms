@@ -1,17 +1,29 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { UserRole, Employee, AttendanceRecord, SalaryRecord, SpecializedTeam, Workshop } from '../types';
 import { 
   getEmployees, createEmployee, updateEmployee, deleteEmployee,
   getAttendances, createAttendance,
   getSalaries, createSalaryRecord, updateSalaryStatus,
-  getWorkshops, subscribeToStore
+  getWorkshops, subscribeToStore, getAuthUser, dispatchToastNotification
 } from '../lib/storage';
+import {
+  isAdminRole,
+  isManagerRole,
+  canManageEmployees,
+  canDeleteEmployee,
+  canEditEmployee,
+  getAssignableRoles,
+  getVisibleEmployees,
+  getScopedWorkshops,
+  ROLE_DESCRIPTIONS
+} from '../lib/rbac';
+import { RoleBadge } from './RoleBadge';
 import { syncAllEmployeesToSupabase } from '../lib/supabaseClient';
 import { syncFromSupabase } from '../lib/syncService';
 import { SupabaseSettingsModal } from './SupabaseSettingsModal';
 import { 
   Users, UserPlus, Save, Trash2, Edit2, Key, CheckCircle, 
-  MapPin, Camera, DollarSign, Calendar, Clock, Lock, Building2, AlertTriangle, Database, RefreshCw, Stethoscope
+  MapPin, DollarSign, Clock, Lock, Building2, AlertTriangle, Database, RefreshCw, Stethoscope, ShieldCheck, Info
 } from 'lucide-react';
 
 interface EmployeeManagementProps {
@@ -26,6 +38,8 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
   const [isSyncingSupabase, setIsSyncingSupabase] = useState(false);
   const [supabaseSyncNotice, setSupabaseSyncNotice] = useState<string | null>(null);
   const [isSupabaseModalOpen, setIsSupabaseModalOpen] = useState(false);
+  const [showRoleGuide, setShowRoleGuide] = useState(false);
+  const [workshopFilter, setWorkshopFilter] = useState<string>('ALL');
 
   const [activeTab, setActiveTab] = useState<'DIRECTORY' | 'ATTENDANCE' | 'PAYROLL'>('DIRECTORY');
   const [employmentFilter, setEmploymentFilter] = useState<'ALL' | 'PAYROLL' | 'CONTRACT'>('ALL');
@@ -37,13 +51,27 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
   // Attendance state
   const [markingAttendance, setMarkingAttendance] = useState<boolean>(false);
 
-  const isSuperAdmin = currentRole === 'SUPER_ADMIN';
-  const isAdmin = currentRole === 'SUPER_ADMIN' || currentRole === 'ADMIN';
-  const isManager = currentRole === 'FLOOR_MANAGER';
-  
-  // Admin and Managers can add employees and associate them with workshops
-  const canManageEmployees = isSuperAdmin || isAdmin || isManager;
-  const canDeleteEmployees = isSuperAdmin || isAdmin;
+  const authUser = getAuthUser();
+  const actorWorkshopId = authUser?.workshopId || '';
+  const isAdmin = isAdminRole(currentRole);
+  const isManager = isManagerRole(currentRole);
+  const canManage = canManageEmployees(currentRole);
+  const assignableRoles = useMemo(() => getAssignableRoles(currentRole), [currentRole]);
+  const scopedWorkshops = useMemo(
+    () => getScopedWorkshops(currentRole, actorWorkshopId, workshops),
+    [currentRole, actorWorkshopId, workshops]
+  );
+  const visibleEmployees = useMemo(() => {
+    const base = getVisibleEmployees(currentRole, actorWorkshopId, employees);
+    if (isAdmin && workshopFilter !== 'ALL') {
+      return base.filter(e => e.workshopId === workshopFilter);
+    }
+    return base;
+  }, [currentRole, actorWorkshopId, employees, isAdmin, workshopFilter]);
+  const managerWorkshop = useMemo(
+    () => workshops.find(w => w.id === actorWorkshopId) || null,
+    [workshops, actorWorkshopId]
+  );
 
   useEffect(() => {
     refreshData();
@@ -63,41 +91,81 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
     e.preventDefault();
     if (!editingEmployee) return;
 
-    // Ensure work email address is set properly
-    if (!editingEmployee.email) {
-      const cleanName = (editingEmployee.name || 'staff').toLowerCase().replace(/\s+/g, '.');
-      editingEmployee.email = `${cleanName}@fixocar.com`;
+    const draft: Employee = { ...editingEmployee };
+
+    // Enforce RBAC role restrictions before saving
+    if (!assignableRoles.includes(draft.role)) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Permission Denied',
+        message: 'You are not allowed to assign this role.'
+      });
+      return;
     }
-    editingEmployee.loginId = editingEmployee.email;
+
+    // Managers can ONLY create/edit employees strictly inside their own workshop
+    if (isManager) {
+      if (!actorWorkshopId) {
+        dispatchToastNotification({
+          type: 'WARNING',
+          title: 'Workshop Not Assigned',
+          message: 'Your manager account must be linked to a workshop before adding staff.'
+        });
+        return;
+      }
+      draft.workshopId = actorWorkshopId;
+    }
+
+    if (!isNewEmployee && !canEditEmployee(currentRole, actorWorkshopId, draft)) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Permission Denied',
+        message: 'You can only edit staff belonging to your assigned workshop.'
+      });
+      return;
+    }
+
+    // Ensure work email address is set properly
+    if (!draft.email) {
+      const cleanName = (draft.name || 'staff').toLowerCase().replace(/\s+/g, '.');
+      draft.email = `${cleanName}@fixocar.com`;
+    }
+    draft.loginId = draft.email;
 
     // Super Admins don't need a specific workshop assignment
-    if (editingEmployee.role === 'SUPER_ADMIN' && (!editingEmployee.workshopId || editingEmployee.workshopId === '')) {
-      editingEmployee.workshopName = 'Global Oversight (All Hubs)';
-      editingEmployee.cityName = 'All Cities';
-      editingEmployee.workshopId = '';
-      editingEmployee.cityId = '';
-    } else if (editingEmployee.workshopId) {
-      const selectedWs = workshops.find(w => w.id === editingEmployee.workshopId);
+    if (draft.role === 'SUPER_ADMIN' && (!draft.workshopId || draft.workshopId === '')) {
+      draft.workshopName = 'Global Oversight (All Hubs)';
+      draft.cityName = 'All Cities';
+      draft.workshopId = '';
+      draft.cityId = '';
+    } else if (draft.workshopId) {
+      const selectedWs = workshops.find(w => w.id === draft.workshopId);
       if (selectedWs) {
-        editingEmployee.workshopName = selectedWs.name;
-        editingEmployee.cityId = selectedWs.cityId;
-        editingEmployee.cityName = selectedWs.cityName;
+        draft.workshopName = selectedWs.name;
+        draft.cityId = selectedWs.cityId;
+        draft.cityName = selectedWs.cityName;
       }
     }
 
     if (isNewEmployee) {
-      createEmployee(editingEmployee as any);
+      createEmployee(draft as any);
     } else {
-      updateEmployee(editingEmployee.id, editingEmployee);
+      updateEmployee(draft.id, draft);
     }
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: isNewEmployee ? 'Employee Added' : 'Employee Updated',
+      message: `${draft.name} saved as ${ROLE_DESCRIPTIONS[draft.role]?.label || draft.role}.`
+    });
     setEditingEmployee(null);
     setIsNewEmployee(false);
     refreshData();
   };
 
-  const handleDeleteEmployee = (id: string) => {
-    if (confirm('Are you sure you want to remove this employee?')) {
-      deleteEmployee(id);
+  const handleDeleteEmployee = (emp: Employee) => {
+    if (!canDeleteEmployee(currentRole, actorWorkshopId, emp)) return;
+    if (confirm(`Remove ${emp.name} from the staff directory?`)) {
+      deleteEmployee(emp.id);
       refreshData();
     }
   };
@@ -178,133 +246,204 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
       {/* DIRECTORY TAB */}
       {activeTab === 'DIRECTORY' && (
         <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-lg font-bold text-slate-800 dark:text-slate-200">Staff Directory</h2>
-              <p className="text-xs text-slate-500">Superadmins add cities/workshops. Admins & Floor Managers assign employees to workshops.</p>
+          {/* RBAC Scope Banner */}
+          <div className="fc-card p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-2.5 text-xs">
+              <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                isAdmin ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400' : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+              }`}>
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <p className="font-bold text-slate-900 dark:text-slate-100">
+                  {isAdmin
+                    ? 'Admin Access · All Workshops'
+                    : `Manager Access · ${managerWorkshop?.name || 'Assigned Workshop Only'}`}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {isAdmin
+                    ? 'You can add, edit, or delete employees across all workshops and assign any role.'
+                    : 'You can add and edit employees for your workshop and assign workshop roles (Service Advisor, Mechanic, Denter, Painter, Delivery).'}
+                </p>
+              </div>
             </div>
-            
-            <div className="flex items-center gap-3">
-              {/* Filter Pills */}
+            <button
+              type="button"
+              onClick={() => setShowRoleGuide(prev => !prev)}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              <Info className="w-3.5 h-3.5" />
+              <span>{showRoleGuide ? 'Hide Role Guide' : 'Role Permissions'}</span>
+            </button>
+          </div>
+
+          {showRoleGuide && (
+            <div className="fc-card p-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              {(['SUPER_ADMIN', 'ADMIN', 'FLOOR_MANAGER', 'SERVICE_ADVISOR', 'MECHANIC', 'DENTER', 'PAINTER', 'DELIVERY_BOY'] as UserRole[]).map((role) => (
+                <div key={role} className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/60 space-y-1">
+                  <RoleBadge role={role} />
+                  <p className="text-[10px] font-bold text-slate-400 uppercase tracking-wide pt-0.5">{ROLE_DESCRIPTIONS[role].scope}</p>
+                  <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">{ROLE_DESCRIPTIONS[role].capabilities}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Employment Filter Pills */}
               <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-xl">
                 <button
                   onClick={() => setEmploymentFilter('ALL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     employmentFilter === 'ALL'
                       ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  All ({employees.length})
+                  All ({visibleEmployees.length})
                 </button>
                 <button
                   onClick={() => setEmploymentFilter('PAYROLL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     employmentFilter === 'PAYROLL'
                       ? 'bg-blue-600 text-white shadow-xs'
                       : 'text-slate-600 dark:text-slate-400 hover:text-blue-600'
                   }`}
                 >
-                  💼 Payroll ({employees.filter(e => e.employmentType === 'PAYROLL').length})
+                  Payroll ({visibleEmployees.filter(e => e.employmentType === 'PAYROLL').length})
                 </button>
                 <button
                   onClick={() => setEmploymentFilter('CONTRACT')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1 ${
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                     employmentFilter === 'CONTRACT'
-                      ? 'bg-purple-600 text-white shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-purple-600'
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
                 >
-                  📜 Contract Basis ({employees.filter(e => e.employmentType === 'CONTRACT').length})
+                  Contract ({visibleEmployees.filter(e => e.employmentType === 'CONTRACT').length})
                 </button>
               </div>
 
-              {canManageEmployees && (
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={async () => {
-                      setIsSyncingSupabase(true);
-                      setSupabaseSyncNotice(null);
-                      try {
-                        const res = await syncAllEmployeesToSupabase(employees);
-                        setIsSyncingSupabase(false);
-                        setSupabaseSyncNotice(`Synced ${res.dbSynced} to Database Table & ${res.authSynced} to Supabase Auth (${res.total} total staff).`);
-                        setTimeout(() => setSupabaseSyncNotice(null), 5000);
-                      } catch (err: any) {
-                        setIsSyncingSupabase(false);
-                        setSupabaseSyncNotice(`Sync warning: ${err.message}`);
-                      }
-                    }}
-                    disabled={isSyncingSupabase}
-                    className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 rounded-xl text-xs font-bold shadow-sm flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-                    title="Push all local staff user records to Supabase Auth and Database"
-                  >
-                    {isSyncingSupabase ? (
-                      <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-400" />
-                    ) : (
-                      <Database className="w-3.5 h-3.5 text-blue-400" />
-                    )}
-                    <span>{isSyncingSupabase ? 'Syncing...' : 'Sync Staff to Supabase'}</span>
-                  </button>
-
-                  <button
-                    onClick={() => setIsSupabaseModalOpen(true)}
-                    className="px-3 py-2 bg-indigo-900/40 hover:bg-indigo-800/60 text-indigo-300 border border-indigo-500/30 rounded-xl text-xs font-bold shadow-sm flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                    title="Run Supabase auth.users & employees table sync diagnostic"
-                  >
-                    <Stethoscope className="w-3.5 h-3.5 text-indigo-400" />
-                    <span>Auth Sync Diagnostic</span>
-                  </button>
-
-                  <button
-                    onClick={() => {
-                      const defaultWs = workshops[0];
-                      setEditingEmployee({
-                        id: '', 
-                        name: '', 
-                        role: 'MECHANIC', 
-                        phone: '', 
-                        email: '', 
-                        specializedTeam: 'Mechanical', 
-                        status: 'AVAILABLE', 
-                        activeJobsCount: 0,
-                        employmentType: 'PAYROLL',
-                        loginId: '', 
-                        password: '', 
-                        baseSalary: 25000,
-                        workshopId: defaultWs?.id || '',
-                        workshopName: defaultWs?.name || '',
-                        cityId: defaultWs?.cityId || '',
-                        cityName: defaultWs?.cityName || ''
-                      });
-                      setIsNewEmployee(true);
-                    }}
-                    className="px-4 py-2 bg-emerald-500 hover:bg-emerald-600 text-white rounded-xl text-xs font-bold shadow-md flex items-center gap-2 whitespace-nowrap"
-                  >
-                    <UserPlus className="w-4 h-4" /> Add Employee
-                  </button>
-                </div>
+              {isAdmin && workshops.length > 0 && (
+                <select
+                  value={workshopFilter}
+                  onChange={e => setWorkshopFilter(e.target.value)}
+                  className="px-3 py-1.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                  aria-label="Filter by workshop"
+                >
+                  <option value="ALL">All Workshops</option>
+                  {workshops.map(ws => (
+                    <option key={ws.id} value={ws.id}>
+                      {ws.cityName ? `${ws.cityName} · ` : ''}{ws.name}
+                    </option>
+                  ))}
+                </select>
               )}
             </div>
+
+            {canManage && (
+              <div className="flex items-center gap-2 flex-wrap">
+                {isAdmin && (
+                  <>
+                    <button
+                      onClick={async () => {
+                        setIsSyncingSupabase(true);
+                        setSupabaseSyncNotice(null);
+                        try {
+                          const res = await syncAllEmployeesToSupabase(employees);
+                          setIsSyncingSupabase(false);
+                          setSupabaseSyncNotice(`Synced ${res.dbSynced} to Database Table & ${res.authSynced} to Supabase Auth (${res.total} total staff).`);
+                          setTimeout(() => setSupabaseSyncNotice(null), 5000);
+                        } catch (err: any) {
+                          setIsSyncingSupabase(false);
+                          setSupabaseSyncNotice(`Sync warning: ${err.message}`);
+                        }
+                      }}
+                      disabled={isSyncingSupabase}
+                      className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                      title="Push all staff user records to Supabase Auth and Database"
+                    >
+                      {isSyncingSupabase ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-blue-500" />
+                      ) : (
+                        <Database className="w-3.5 h-3.5 text-blue-500" />
+                      )}
+                      <span>{isSyncingSupabase ? 'Syncing...' : 'Sync to Supabase'}</span>
+                    </button>
+
+                    <button
+                      onClick={() => setIsSupabaseModalOpen(true)}
+                      className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700 rounded-xl text-xs font-bold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                      title="Run Supabase auth.users & employees sync diagnostic"
+                    >
+                      <Stethoscope className="w-3.5 h-3.5 text-slate-500" />
+                      <span>Sync Check</span>
+                    </button>
+                  </>
+                )}
+
+                <button
+                  onClick={() => {
+                    const defaultWs = isManager ? managerWorkshop : scopedWorkshops[0];
+                    setEditingEmployee({
+                      id: '', 
+                      name: '', 
+                      role: 'MECHANIC', 
+                      phone: '', 
+                      email: '', 
+                      specializedTeam: 'Mechanical', 
+                      status: 'AVAILABLE', 
+                      activeJobsCount: 0,
+                      employmentType: 'PAYROLL',
+                      loginId: '', 
+                      password: '', 
+                      baseSalary: 25000,
+                      workshopId: defaultWs?.id || actorWorkshopId || '',
+                      workshopName: defaultWs?.name || '',
+                      cityId: defaultWs?.cityId || '',
+                      cityName: defaultWs?.cityName || ''
+                    });
+                    setIsNewEmployee(true);
+                  }}
+                  className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold shadow-sm flex items-center gap-2 whitespace-nowrap cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" /> Add Employee
+                </button>
+              </div>
+            )}
           </div>
 
           {supabaseSyncNotice && (
             <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-blue-300 text-xs font-semibold flex items-center justify-between animate-in fade-in">
               <span>{supabaseSyncNotice}</span>
-              <button onClick={() => setSupabaseSyncNotice(null)} className="text-slate-400 hover:text-slate-600">✕</button>
+              <button onClick={() => setSupabaseSyncNotice(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">✕</button>
             </div>
           )}
 
+          {visibleEmployees.filter(emp => employmentFilter === 'ALL' || emp.employmentType === employmentFilter).length === 0 ? (
+            <div className="fc-card p-10 text-center space-y-2">
+              <Users className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="font-bold text-sm text-slate-800 dark:text-slate-200">No employees found for this scope</p>
+              <p className="text-xs text-slate-500">
+                {isManager && !actorWorkshopId
+                  ? 'Ask an Admin to link your manager account to a workshop first.'
+                  : 'Click "Add Employee" to onboard staff and assign a role.'}
+              </p>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {employees
+            {visibleEmployees
               .filter(emp => employmentFilter === 'ALL' || emp.employmentType === employmentFilter)
               .map(emp => {
                 const isContract = emp.employmentType === 'CONTRACT';
+                const allowEdit = canEditEmployee(currentRole, actorWorkshopId, emp);
+                const allowDelete = canDeleteEmployee(currentRole, actorWorkshopId, emp);
 
                 // Resolve Workshop & City info with fallback lookup for mobile/desktop
                 const wsInfo = (() => {
                   if (emp.role === 'SUPER_ADMIN') {
-                    return { name: 'Global Oversight (All Hubs)', city: 'All Cities', isGlobal: true, isAssigned: false };
+                    return { name: 'All Workshops', city: 'All Cities', isGlobal: true, isAssigned: false };
                   }
                   if (emp.workshopName && emp.workshopName.trim() !== '') {
                     return { name: emp.workshopName, city: emp.cityName || '', isGlobal: false, isAssigned: true };
@@ -315,57 +454,47 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                       return { name: found.name, city: found.cityName, isGlobal: false, isAssigned: true };
                     }
                   }
-                  return { name: 'Unassigned Workshop', city: 'Unassigned City', isGlobal: false, isAssigned: false };
+                  return { name: 'Unassigned', city: '—', isGlobal: false, isAssigned: false };
                 })();
 
                 return (
-                  <div key={emp.id} className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs flex flex-col justify-between gap-4">
+                  <div key={emp.id} className="fc-card p-4 sm:p-5 flex flex-col justify-between gap-4">
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-3 min-w-0">
-                          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white font-black text-base sm:text-lg flex items-center justify-center shrink-0 shadow-xs">
-                            {emp.avatarUrl ? <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover rounded-2xl" /> : emp.name.charAt(0)}
+                          <div className="w-10 h-10 rounded-xl bg-slate-900 dark:bg-slate-800 text-white font-bold text-sm flex items-center justify-center shrink-0">
+                            {emp.avatarUrl ? <img src={emp.avatarUrl} alt={emp.name} className="w-full h-full object-cover rounded-xl" /> : emp.name.charAt(0).toUpperCase()}
                           </div>
                           <div className="min-w-0">
-                            <h3 className="font-extrabold text-slate-900 dark:text-slate-100 text-sm sm:text-base truncate">{emp.name}</h3>
-                            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-                              <span className={`text-[10px] uppercase font-extrabold px-2 py-0.5 rounded-full ${
-                                emp.role === 'SUPER_ADMIN' 
-                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-800' 
-                                  : 'bg-blue-50 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
-                              }`}>
-                                {emp.role === 'SUPER_ADMIN' ? '👑 Super Admin' : emp.role}
+                            <h3 className="font-bold text-slate-900 dark:text-slate-100 text-sm truncate">{emp.name}</h3>
+                            <div className="flex items-center gap-1.5 flex-wrap mt-1">
+                              <RoleBadge role={emp.role} />
+                              <span className="text-[10px] font-semibold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded-md">
+                                {isContract ? 'Contract' : 'Payroll'}
                               </span>
-                              {isContract ? (
-                                <span className="text-[10px] uppercase font-black text-purple-700 dark:text-purple-300 bg-purple-100 dark:bg-purple-900/40 px-2 py-0.5 rounded border border-purple-300 dark:border-purple-800">
-                                  📜 Contract
-                                </span>
-                              ) : (
-                                <span className="text-[10px] uppercase font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/40 px-2 py-0.5 rounded border border-emerald-300 dark:border-emerald-800">
-                                  💼 Payroll
-                                </span>
-                              )}
                             </div>
                           </div>
                         </div>
                         
-                        {canManageEmployees && (
+                        {(allowEdit || allowDelete) && (
                           <div className="flex items-center gap-1 shrink-0">
-                            <button 
-                              onClick={() => {
-                                setEditingEmployee(emp);
-                                setIsNewEmployee(false);
-                              }} 
-                              title="Edit / Associate Workshop"
-                              className="p-1.5 text-slate-400 hover:text-blue-600 transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
-                            >
-                              <Edit2 className="w-4 h-4" />
-                            </button>
-                            {canDeleteEmployees && (
+                            {allowEdit && (
                               <button 
-                                onClick={() => handleDeleteEmployee(emp.id)} 
+                                onClick={() => {
+                                  setEditingEmployee(emp);
+                                  setIsNewEmployee(false);
+                                }} 
+                                title="Edit Employee & Role"
+                                className="p-1.5 text-slate-400 hover:text-blue-600 transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                              >
+                                <Edit2 className="w-4 h-4" />
+                              </button>
+                            )}
+                            {allowDelete && (
+                              <button 
+                                onClick={() => handleDeleteEmployee(emp)} 
                                 title="Delete Employee"
-                                className="p-1.5 text-slate-400 hover:text-rose-600 transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800"
+                                className="p-1.5 text-slate-400 hover:text-rose-600 transition-colors rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -432,15 +561,15 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                           </div>
                         )}
 
-                        {canManageEmployees && (
+                        {allowEdit && (
                           <button
                             onClick={() => {
                               setEditingEmployee(emp);
                               setIsNewEmployee(false);
                             }}
-                            className="w-full mt-2 py-1.5 px-3 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-[11px] font-bold rounded-lg border border-blue-200 dark:border-blue-800 flex items-center justify-center gap-1.5 transition-colors"
+                            className="w-full mt-2 py-1.5 px-3 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-[11px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                           >
-                            <Building2 className="w-3.5 h-3.5" /> Associate / Edit Details
+                            <Edit2 className="w-3.5 h-3.5" /> Edit Role / Details
                           </button>
                         )}
                       </div>
@@ -449,6 +578,7 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                 );
               })}
           </div>
+          )}
         </div>
       )}
 
@@ -460,9 +590,9 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
             
             <button
               onClick={() => setMarkingAttendance(true)}
-              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/20 flex items-center justify-center gap-2"
+              className="px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold shadow-md shadow-blue-500/20 flex items-center justify-center gap-2 cursor-pointer"
             >
-              <Camera className="w-4 h-4" /> Mark My Attendance (Selfie & GPS)
+              <Clock className="w-4 h-4" /> Mark My Attendance
             </button>
           </div>
 
@@ -668,14 +798,16 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                     }} 
                     className="w-full p-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                   >
-                    <option value="MECHANIC">Mechanic</option>
-                    <option value="FLOOR_MANAGER">Floor Manager</option>
-                    <option value="DENTER">Denter (Contract Basis)</option>
-                    <option value="PAINTER">Painter (Contract Basis)</option>
-                    <option value="DELIVERY_BOY">Delivery Boy</option>
-                    <option value="ADMIN">Admin</option>
-                    <option value="SUPER_ADMIN">Super Admin</option>
+                    {assignableRoles.map((r) => (
+                      <option key={r} value={r}>
+                        {ROLE_DESCRIPTIONS[r]?.label || r}
+                        {r === 'DENTER' || r === 'PAINTER' ? ' (Contract Basis)' : ''}
+                      </option>
+                    ))}
                   </select>
+                  <p className="text-[10px] text-slate-500 mt-1">
+                    {ROLE_DESCRIPTIONS[editingEmployee.role]?.capabilities}
+                  </p>
                 </div>
 
                 <div>
@@ -760,10 +892,11 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                     <span className="text-[10px] text-blue-600 dark:text-blue-400 font-bold uppercase">Associated City</span>
                   </label>
                   
-                  {workshops.length > 0 ? (
+                  {scopedWorkshops.length > 0 ? (
                     <select
                       required={editingEmployee.role !== 'SUPER_ADMIN'}
-                      value={editingEmployee.workshopId || ''}
+                      disabled={isManager}
+                      value={isManager ? actorWorkshopId : (editingEmployee.workshopId || '')}
                       onChange={e => {
                         const selectedWsId = e.target.value;
                         if (!selectedWsId) {
@@ -785,19 +918,25 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                           });
                         }
                       }}
-                      className="w-full p-2.5 text-sm font-semibold rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 shadow-xs focus:ring-2 focus:ring-blue-500"
+                      className="w-full p-2.5 text-sm font-semibold rounded-xl bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 shadow-xs focus:ring-2 focus:ring-blue-500 disabled:opacity-80 disabled:cursor-not-allowed"
                     >
-                      <option value="">🌐 Global Oversight (All Cities & Hubs - Super Admin)</option>
-                      {workshops.map(ws => (
+                      {currentRole === 'SUPER_ADMIN' && (
+                        <option value="">All Workshops (Global Super Admin)</option>
+                      )}
+                      {scopedWorkshops.map(ws => (
                         <option key={ws.id} value={ws.id}>
-                          📍 {ws.cityName ? `${ws.cityName} • ` : ''}{ws.name} {ws.isCars24Partner ? '⭐ Cars24 Partner' : ''}
+                          {ws.cityName ? `${ws.cityName} · ` : ''}{ws.name}{ws.isCars24Partner ? ' (Cars24 Partner)' : ''}
                         </option>
                       ))}
                     </select>
                   ) : (
                     <div className="p-3 bg-amber-500/10 border border-amber-500/30 rounded-xl text-xs text-amber-700 dark:text-amber-400 flex items-center gap-2">
                       <AlertTriangle className="w-4 h-4 shrink-0" />
-                      <span>No Workshops found! A Superadmin must create a Workshop in Cities & Workshops first.</span>
+                      <span>
+                        {isManager
+                          ? 'Your manager account is not linked to a workshop yet. Ask an Admin to assign your workshop.'
+                          : 'No Workshops found! An Admin must create a Workshop in Cities & Workshops first.'}
+                      </span>
                     </div>
                   )}
                   {editingEmployee.cityName && (

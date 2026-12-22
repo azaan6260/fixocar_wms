@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { JobCard, UserRole, VehicleCheckIn } from '../types';
 import { LicensePlateScannerModal } from './LicensePlateScannerModal';
 import { ManagerRequisitionApprovalView } from './ManagerRequisitionApprovalView';
+import { WORKFLOW_STAGES } from '../lib/workflow';
 import { 
   Car, 
   Wrench, 
@@ -349,122 +350,111 @@ export function DashboardOverview({
         </div>
       )}
 
-      {/* END-TO-END WORKSHOP LIFECYCLE PIPELINE FUNNEL */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-4 sm:p-5 shadow-xs space-y-3">
+      {/* 6-STAGE WORKSHOP WORKFLOW */}
+      <div className="fc-card p-4 sm:p-5 space-y-4">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-            <h2 className="text-xs font-black uppercase tracking-wider text-slate-800 dark:text-slate-200">
-              End-to-End Workshop Pipeline Flow
+          <div>
+            <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+              <span>Workshop Flow</span>
             </h2>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400">
+              All rates are entered inclusive of GST · Upload proof photo/video inside each task · Auto GST invoice on completion.
+            </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('status-pipeline')}
-            className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1"
-          >
-            <span>Open Full Kanban Pipeline Board</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('gate-pass')}
+              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              <span>Check-In</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('invoices')}
+              className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <DollarSign className="w-3.5 h-3.5" />
+              <span>GST Billing</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('status-pipeline')}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer pl-1"
+            >
+              <span>Kanban Board</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
-          {[
-            {
-              step: '1. Gate Entry',
-              sub: 'Waiting for Inspection',
-              count: pendingCheckIns.length,
-              tab: 'gate-pass',
-              accent: 'border-amber-500/40 bg-amber-500/5 text-amber-600 dark:text-amber-400',
-            },
-            {
-              step: '2. Opened / Allotted',
-              sub: 'Inspection & Staff',
-              count: jobCards.filter(j => isJobCardActiveInWorkshop(j) && (j.status === 'INSPECTION' || j.status === 'CREATED' || j.status === 'JOB_ALLOCATED')).length,
-              tab: 'status-pipeline',
-              accent: 'border-cyan-500/30 bg-cyan-500/5 text-cyan-600 dark:text-cyan-400',
-            },
-            {
-              step: '3. Approval Pending',
-              sub: 'Customer Estimate',
-              count: estimatePending.length,
-              tab: 'job-cards',
-              accent: 'border-orange-500/30 bg-orange-500/5 text-orange-600 dark:text-orange-400',
-            },
-            {
-              step: '4. In Repair (WIP)',
-              sub: 'Active Bay Work',
-              count: inProgress.length,
-              tab: 'status-pipeline',
-              accent: 'border-blue-500/40 bg-blue-500/5 text-blue-600 dark:text-blue-400',
-            },
-            {
-              step: '5. PDI & QC Audit',
-              sub: '12-Point Check',
-              count: qcPending.length,
-              tab: 'status-pipeline',
-              accent: 'border-purple-500/30 bg-purple-500/5 text-purple-600 dark:text-purple-400',
-            },
-            {
-              step: '6. Ready (RFC)',
-              sub: 'Ready for Handover',
-              count: jobCards.filter(j => isJobCardActiveInWorkshop(j) && (j.status === 'READY_FOR_DELIVERY' || j.status === 'OUT_FOR_DELIVERY' || j.status === 'RFC')).length,
-              tab: 'rfc_quick',
-              accent: 'border-emerald-500/40 bg-emerald-500/5 text-emerald-600 dark:text-emerald-400',
-            },
-            {
-              step: '7. Delivered',
-              sub: 'Dispatched & Closed',
-              count: jobCards.filter(j => isValidJobCardStatus(j.status) && (j.status === 'DELIVERED' || j.status === 'CLOSED' || (j.status as string) === 'CANCELLED')).length,
-              tab: 'job-cards-history',
-              accent: 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-slate-600 dark:text-slate-300',
-            },
-          ].map((stage, i) => (
-            <button
-              key={i}
-              type="button"
-              onClick={() => onNavigateTab(stage.tab)}
-              className={`p-3 rounded-2xl border text-left transition-all hover:scale-[1.01] active:scale-98 cursor-pointer flex flex-col justify-between ${stage.accent}`}
-            >
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[10px] font-black uppercase tracking-tight truncate">{stage.step}</span>
-                <ChevronRight className="w-3 h-3 opacity-60 shrink-0" />
-              </div>
-              <div className="mt-1.5 flex items-baseline justify-between">
-                <span className="text-xl font-black font-mono text-slate-900 dark:text-white">{stage.count}</span>
-                <span className="text-[9px] font-semibold text-slate-500 dark:text-slate-400 truncate ml-1">{stage.sub}</span>
-              </div>
-            </button>
-          ))}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+          {WORKFLOW_STAGES.map((stage) => {
+            const count =
+              stage.id === 'CHECK_IN'
+                ? pendingCheckIns.length +
+                  jobCards.filter(j => isJobCardActiveInWorkshop(j) && stage.matches.includes(j.status)).length
+                : stage.id === 'DELIVERED'
+                ? jobCards.filter(j => isValidJobCardStatus(j.status) && (stage.matches.includes(j.status) || (j.status as string) === 'CANCELLED')).length
+                : jobCards.filter(j => isJobCardActiveInWorkshop(j) && stage.matches.includes(j.status)).length;
+
+            const targetTab =
+              stage.id === 'CHECK_IN'
+                ? 'gate-pass'
+                : stage.id === 'ESTIMATE'
+                ? 'job-cards'
+                : stage.id === 'DELIVERED'
+                ? 'job-cards-history'
+                : 'status-pipeline';
+
+            return (
+              <button
+                key={stage.id}
+                type="button"
+                onClick={() => onNavigateTab(targetTab)}
+                className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 hover:bg-white dark:bg-slate-800/40 dark:hover:bg-slate-800 text-left transition-all cursor-pointer flex flex-col justify-between gap-2"
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300 truncate">
+                    {stage.step}. {stage.label}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                </div>
+                <div>
+                  <span className="text-2xl font-black font-mono text-slate-900 dark:text-white leading-none">{count}</span>
+                  <span className="block text-[10px] text-slate-500 dark:text-slate-400 mt-1 truncate">{stage.description}</span>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Daily Huddle Quick Entry Banner */}
-      <div 
+      {/* Daily Huddle Action Card */}
+      <div
         onClick={() => onNavigateTab('daily-huddle')}
-        className="bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white rounded-3xl p-5 shadow-lg border border-indigo-900/50 hover:border-amber-400/60 transition-all cursor-pointer group flex flex-col xl:flex-row items-start xl:items-center justify-between gap-6"
+        className="fc-card fc-card-interactive p-4 sm:p-5 flex flex-col xl:flex-row items-start xl:items-center justify-between gap-5 cursor-pointer"
       >
         <div className="flex items-center gap-4 flex-1">
-          <div className="bg-amber-500 text-slate-950 p-4 rounded-2xl shrink-0 font-black shadow-md group-hover:scale-105 transition-transform">
-            <Flame className="w-8 h-8 fill-current" />
+          <div className="bg-amber-500/15 text-amber-600 dark:text-amber-400 p-3.5 rounded-xl shrink-0">
+            <Flame className="w-6 h-6" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="text-amber-400 font-extrabold text-[10px] uppercase tracking-widest bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20">
-                Live Shop Floor Sync
-              </span>
-              <span className="text-indigo-200 text-xs font-semibold">Today's Standup</span>
+              <span className="text-[11px] font-bold text-amber-700 dark:text-amber-300">Today&apos;s Standup</span>
             </div>
-            <h2 className="text-lg sm:text-xl font-black tracking-tight text-white mt-1">
-              Daily Huddle Dashboard
+            <h2 className="text-base sm:text-lg font-bold tracking-tight text-slate-900 dark:text-white mt-0.5">
+              Daily Huddle & Urgent Deadlines
             </h2>
-            <p className="text-sm text-indigo-200/80 mt-1 max-w-lg">
-              Filtered list of active jobs across body shop, mechanical, washing & sublet with deadline urgency alerts.
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 max-w-lg">
+              Track active bays, pending customer/Cars24 approvals, and overdue vehicles in one list.
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-6 bg-slate-950/40 p-3 rounded-2xl border border-indigo-500/20 w-full xl:w-auto overflow-hidden">
+        <div className="flex items-center gap-5 bg-slate-50 dark:bg-slate-800/60 p-3 rounded-xl border border-slate-200 dark:border-slate-700/60 w-full xl:w-auto overflow-hidden">
           <div className="h-24 w-24 shrink-0 relative">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
@@ -497,8 +487,8 @@ export function DashboardOverview({
               </PieChart>
             </ResponsiveContainer>
             <div className="absolute inset-0 flex items-center justify-center flex-col pointer-events-none">
-              <span className="text-lg font-black text-white leading-none">{activeTasks.length}</span>
-              <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">Tasks</span>
+              <span className="text-lg font-black text-slate-900 dark:text-white leading-none">{activeTasks.length}</span>
+              <span className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">Tasks</span>
             </div>
           </div>
           <div className="flex flex-col gap-2 shrink-0 pr-2 min-w-[120px]">
@@ -506,13 +496,13 @@ export function DashboardOverview({
               <div key={d.name} className="flex items-center justify-between text-xs font-bold w-full">
                 <div className="flex items-center gap-2">
                   <span className="w-2 h-2 rounded-full" style={{ backgroundColor: d.color }}></span>
-                  <span className="text-slate-200">{d.name}</span>
+                  <span className="text-slate-600 dark:text-slate-300">{d.name}</span>
                 </div>
-                <span className="text-white text-right">{d.value}</span>
+                <span className="text-slate-900 dark:text-white text-right font-mono">{d.value}</span>
               </div>
             ))}
             {huddleChartData.length === 1 && huddleChartData[0].name === 'No Tasks' && (
-              <span className="text-xs text-slate-400 italic">No tasks today</span>
+              <span className="text-xs text-slate-500 dark:text-slate-400 italic">No tasks today</span>
             )}
           </div>
         </div>

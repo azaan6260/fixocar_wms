@@ -373,19 +373,28 @@ export function TaskDetailCard({
               </div>
             )}
 
+            {/* Always-visible Work Proof Photo/Video action attached directly to this task */}
+            <button
+              type="button"
+              onClick={() => setShowProofModal(true)}
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border flex items-center gap-1.5 transition-colors cursor-pointer ${
+                (task.proofMedia?.length || 0) > 0
+                  ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/20'
+                  : 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30 hover:bg-blue-500/20'
+              }`}
+              title="Upload or view work proof photos and videos for this task"
+            >
+              <Camera className="w-3.5 h-3.5" />
+              <span>
+                {(task.proofMedia?.length || 0) > 0
+                  ? `Proof (${task.proofMedia?.length})`
+                  : 'Add Proof'}
+              </span>
+            </button>
+
             {/* Re-allot, Edit Job & Delete Buttons for Managers/Admin */}
             {isManager && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setShowProofModal(true)}
-                  className="text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
-                  title="Upload or view proof photos and videos for this task"
-                >
-                  <Camera className="w-3 h-3" />
-                  <span>Proof ({task.proofMedia?.length || 0})</span>
-                </button>
-
                 <button
                   onClick={() => {
                     setIsEditingTask(!isEditingTask);
@@ -403,7 +412,7 @@ export function TaskDetailCard({
                   className="text-[11px] font-bold text-amber-600 dark:text-amber-400 hover:underline flex items-center gap-1"
                 >
                   <Edit className="w-3 h-3" />
-                  {isEditingTask ? 'Cancel Edit' : 'Edit & Allot Task'}
+                  {isEditingTask ? 'Cancel Edit' : 'Edit & Allot'}
                 </button>
 
                 {confirmDelete ? (
@@ -433,7 +442,7 @@ export function TaskDetailCard({
                     title="Delete job from job card"
                   >
                     <Trash2 className="w-3.5 h-3.5 text-rose-500" />
-                    <span>Delete Job</span>
+                    <span>Delete</span>
                   </button>
                 )}
               </>
@@ -441,7 +450,7 @@ export function TaskDetailCard({
 
             {isManager && (
               <div className="text-xs font-mono font-bold text-emerald-600 dark:text-emerald-400">
-                Billing: ₹{(task.customerPrice || 0).toLocaleString('en-IN')}
+                ₹{(task.customerPrice || 0).toLocaleString('en-IN')} <span className="text-[10px] font-sans font-semibold text-slate-500">incl. GST</span>
               </div>
             )}
 

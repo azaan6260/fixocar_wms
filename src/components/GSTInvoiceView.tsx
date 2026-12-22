@@ -98,7 +98,8 @@ export function GSTInvoiceView({
       const savedTaskTax = itemTaxMap[taskItemId];
       const defaultTaskHsn = getDefaultHSNForCategory(task.category, false);
       const taskGstRate = savedTaskTax?.gstRate ?? task.gstRate ?? defaultTaskHsn.rate;
-      const taskSplit = splitGstAmount(task.customerPrice || 0, taskGstRate, task.isTaxInclusive);
+      // All workshop rates are GST-inclusive by default; back out Taxable Value + GST
+      const taskSplit = splitGstAmount(task.customerPrice || 0, taskGstRate, task.isTaxInclusive !== false);
 
       items.push({
         id: taskItemId,
@@ -121,7 +122,7 @@ export function GSTInvoiceView({
             const defaultPartHsn = getDefaultHSNForCategory(task.category, true);
             const partGstRate = savedReqTax?.gstRate ?? req.gstRate ?? defaultPartHsn.rate;
             const rawVal = req.approvedPrice || (req.suggestedPrice || 0) * req.quantity;
-            const partSplit = splitGstAmount(rawVal, partGstRate, req.isTaxInclusive);
+            const partSplit = splitGstAmount(rawVal, partGstRate, req.isTaxInclusive !== false);
             const uPrice = req.quantity > 0 ? partSplit.taxable / req.quantity : partSplit.taxable;
 
             items.push({
@@ -145,7 +146,7 @@ export function GSTInvoiceView({
           const defaultPartHsn = getDefaultHSNForCategory(task.category, true);
           const partGstRate = savedPartTax?.gstRate ?? p.gstRate ?? defaultPartHsn.rate;
           const rawVal = p.totalPrice || (p.unitPrice || 0) * p.quantity;
-          const partSplit = splitGstAmount(rawVal, partGstRate, p.isTaxInclusive);
+          const partSplit = splitGstAmount(rawVal, partGstRate, p.isTaxInclusive !== false);
           const uPrice = p.quantity > 0 ? partSplit.taxable / p.quantity : partSplit.taxable;
 
           items.push({
@@ -338,7 +339,7 @@ export function GSTInvoiceView({
               )}
             </h2>
             <p className="text-xs text-slate-500">
-              Tax invoice with itemized HSN/SAC codes, CGST/SGST breakdown, and WhatsApp/Print PDF export.
+              All rates are entered <strong>inclusive of GST</strong> — this invoice automatically separates Taxable Value + CGST/SGST (or IGST) so the payable total matches the quoted price.
             </p>
           </div>
         </div>

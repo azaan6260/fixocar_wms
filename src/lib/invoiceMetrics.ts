@@ -62,7 +62,8 @@ export function calculateCardInvoiceMetrics(card: JobCard): CardInvoiceMetrics {
     const savedTaskTax = card.customItemTaxRates?.[taskItemId];
     const defaultTaskHsn = getDefaultHSNForCategory(task.category, false);
     const taskRate = savedTaskTax?.gstRate ?? task.gstRate ?? defaultTaskHsn.rate;
-    const labor = splitGstAmount(task.customerPrice || 0, taskRate, task.isTaxInclusive);
+    // All workshop rates are GST-inclusive by default; only treat as exclusive if explicitly set to false
+    const labor = splitGstAmount(task.customerPrice || 0, taskRate, task.isTaxInclusive !== false);
     taxable += labor.taxable;
     totalTax += labor.tax;
 
@@ -74,7 +75,7 @@ export function calculateCardInvoiceMetrics(card: JobCard): CardInvoiceMetrics {
           const defaultPartHsn = getDefaultHSNForCategory(task.category, true);
           const partRate = savedReqTax?.gstRate ?? req.gstRate ?? defaultPartHsn.rate;
           const partVal = req.approvedPrice || (req.suggestedPrice || 0) * req.quantity;
-          const partSplit = splitGstAmount(partVal, partRate, req.isTaxInclusive);
+          const partSplit = splitGstAmount(partVal, partRate, req.isTaxInclusive !== false);
           taxable += partSplit.taxable;
           totalTax += partSplit.tax;
         }
@@ -86,7 +87,7 @@ export function calculateCardInvoiceMetrics(card: JobCard): CardInvoiceMetrics {
         const defaultPartHsn = getDefaultHSNForCategory(task.category, true);
         const partRate = savedPartTax?.gstRate ?? p.gstRate ?? defaultPartHsn.rate;
         const partVal = p.totalPrice || p.unitPrice * p.quantity;
-        const partSplit = splitGstAmount(partVal, partRate, p.isTaxInclusive);
+        const partSplit = splitGstAmount(partVal, partRate, p.isTaxInclusive !== false);
         taxable += partSplit.taxable;
         totalTax += partSplit.tax;
       });

@@ -37,6 +37,7 @@ import { PaintBatchAllotmentControl } from './PaintBatchAllotmentControl';
 import { InteractiveVehicleInspectionChart, VEHICLE_PANELS } from './InteractiveVehicleInspectionChart';
 import { AddCustomJobModal } from './AddCustomJobModal';
 import { QuickCustomTaskBar } from './QuickCustomTaskBar';
+import { WORKFLOW_STAGES, getWorkflowStageIndex } from '../lib/workflow';
 import { mapPanelToStandardJob, getPanelEnvironmentRates, matchTaskToPanelDef, formatPaintTaskTitle } from '../lib/panelMappingHelper';
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { triggerSuccessHaptic } from '../lib/mobileBridge';
@@ -701,28 +702,14 @@ export function JobCardDetailView({
             INTERACTIVE END-TO-END WORKSHOP LIFECYCLE PIPELINE BAR
            ========================================================================= */}
         {(() => {
-          const PIPELINE_STEPS: { id: string; status: JobCard['status']; label: string; short: string }[] = [
-            { id: 'INSPECTION', status: 'INSPECTION', label: '1. Inspection (PI)', short: '1. PI' },
-            { id: 'JOB_ALLOCATED', status: 'JOB_ALLOCATED', label: '2. Job Allotted', short: '2. Allotted' },
-            { id: 'ESTIMATE_PENDING', status: 'ESTIMATE_PENDING', label: '3. Approval', short: '3. Approval' },
-            { id: 'IN_PROGRESS', status: 'IN_PROGRESS', label: '4. In Repair (WIP)', short: '4. WIP' },
-            { id: 'QC_PENDING', status: 'QC_PENDING', label: '5. PDI / QC Audit', short: '5. QC' },
-            { id: 'RFC', status: 'RFC', label: '6. Ready (RFC)', short: '6. RFC' },
-            { id: 'DELIVERED', status: 'DELIVERED', label: '7. Gate Out', short: '7. Delivered' },
-          ];
+          const PIPELINE_STEPS = WORKFLOW_STAGES.map((s) => ({
+            id: s.id,
+            status: s.primaryStatus,
+            label: `${s.step}. ${s.label}`,
+            short: `${s.step}. ${s.shortLabel}`,
+          }));
 
-          const getStepIndex = (st: JobCard['status']) => {
-            if (st === 'INSPECTION' || st === 'CREATED') return 0;
-            if (st === 'JOB_ALLOCATED') return 1;
-            if (st === 'ESTIMATE_PENDING') return 2;
-            if (st === 'IN_PROGRESS') return 3;
-            if (st === 'QC_PENDING') return 4;
-            if (st === 'READY_FOR_DELIVERY' || st === 'OUT_FOR_DELIVERY' || st === 'RFC') return 5;
-            if (st === 'DELIVERED' || st === 'CLOSED') return 6;
-            return 3;
-          };
-
-          const currentStepIdx = getStepIndex(card.status);
+          const currentStepIdx = getWorkflowStageIndex(card.status);
 
           const handleStageTransition = (targetStatus: JobCard['status'], customLabel?: string) => {
             if (!isManagerOrHigher) return;
@@ -899,7 +886,7 @@ export function JobCardDetailView({
 
                 {isManagerOrHigher && (
                   <div>
-                    <span className="text-slate-400 font-medium">Est. Total Bill:</span>
+                    <span className="text-slate-400 font-medium">Total (incl. GST):</span>
                     <p className="font-extrabold text-sm text-emerald-400">₹{grandTotal.toLocaleString('en-IN')}</p>
                     <p className="text-[11px] text-slate-400">Advance: ₹{(card.advancePaid || 0).toLocaleString('en-IN')}</p>
                   </div>
