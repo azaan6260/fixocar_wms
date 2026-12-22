@@ -1,62 +1,72 @@
 import express from 'express';
 import path from 'path';
 import fs from 'fs';
+import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import { createClient } from '@supabase/supabase-js';
 
-// Server-side persistent Supabase config file path
+// Server-side persistent Supabase config file path (gitignored; env vars take precedence)
 const CONFIG_FILE_PATH = path.join(process.cwd(), '.supabase_config.json');
+const MEDIA_STORE_DIR = path.join(process.cwd(), '.media_store');
 
-const DEFAULT_SUPABASE_URL = 'https://bacclguxbbdmbutnoylw.supabase.co';
-const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhY2NsZ3V4YmJkbWJ1dG5veWx3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUwNzMzMTYsImV4cCI6MjEwMDY0OTMxNn0.AMmwCOtCZ9hV75RL_-o4W5VODyl-uxqhXV3BB8NwvFI';
-const DEFAULT_SUPABASE_SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhY2NsZ3V4YmJkbWJ1dG5veWx3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA3MzMxNiwiZXhwIjoyMTAwNjQ5MzE2fQ.EXIPEzzxKfLZ_pGUGmiix1uGHLFtKW-74ZK9VJ7eO0k';
+function safeTimingEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const bufA = Buffer.from(a, 'utf-8');
+  const bufB = Buffer.from(b, 'utf-8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 function loadPersistedSupabaseConfig() {
+  let fileData: Record<string, string> = {};
   try {
     if (fs.existsSync(CONFIG_FILE_PATH)) {
       const content = fs.readFileSync(CONFIG_FILE_PATH, 'utf-8');
-      const data = JSON.parse(content);
-      if (data.supabaseUrl) {
-        process.env.SUPABASE_URL = data.supabaseUrl;
-        process.env.VITE_SUPABASE_URL = data.supabaseUrl;
+      const parsed = JSON.parse(content);
+      if (parsed && typeof parsed === 'object') {
+        fileData = parsed;
       }
-      if (data.supabaseServiceKey) {
-        process.env.SUPABASE_SERVICE_ROLE_KEY = data.supabaseServiceKey;
-      }
-      if (data.supabaseAnonKey) {
-        process.env.VITE_SUPABASE_ANON_KEY = data.supabaseAnonKey;
-      }
-      return data;
     }
   } catch (err) {
     console.warn('Could not load persisted supabase config:', err);
   }
 
-  // Fallback to default project credentials
-  if (!process.env.SUPABASE_URL) {
-    process.env.SUPABASE_URL = DEFAULT_SUPABASE_URL;
-    process.env.VITE_SUPABASE_URL = DEFAULT_SUPABASE_URL;
+  // Environment variables always take precedence over local file
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || fileData.supabaseUrl || '').trim();
+  const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || fileData.supabaseAnonKey || '').trim();
+  const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || fileData.supabaseServiceKey || '').trim();
+
+  if (supabaseUrl && !process.env.SUPABASE_URL) {
+    process.env.SUPABASE_URL = supabaseUrl;
   }
-  if (!process.env.SUPABASE_SERVICE_ROLE_KEY) {
-    process.env.SUPABASE_SERVICE_ROLE_KEY = DEFAULT_SUPABASE_SERVICE_KEY;
+  if (supabaseUrl && !process.env.VITE_SUPABASE_URL) {
+    process.env.VITE_SUPABASE_URL = supabaseUrl;
   }
-  if (!process.env.VITE_SUPABASE_ANON_KEY) {
-    process.env.VITE_SUPABASE_ANON_KEY = DEFAULT_SUPABASE_ANON_KEY;
+  if (supabaseAnonKey && !process.env.VITE_SUPABASE_ANON_KEY) {
+    process.env.VITE_SUPABASE_ANON_KEY = supabaseAnonKey;
   }
+  if (supabaseServiceKey && !process.env.SUPABASE_SERVICE_ROLE_KEY) {
+    process.env.SUPABASE_SERVICE_ROLE_KEY = supabaseServiceKey;
+  }
+
   return {
-    supabaseUrl: DEFAULT_SUPABASE_URL,
-    supabaseAnonKey: DEFAULT_SUPABASE_ANON_KEY,
-    supabaseServiceKey: DEFAULT_SUPABASE_SERVICE_KEY
+    supabaseUrl,
+    supabaseAnonKey,
+    supabaseServiceKey
   };
 }
 
-function savePersistedSupabaseConfig(url: string, anonKey: string, serviceKey?: string) {
+function savePersistedPublicSupabaseConfig(url: string, anonKey: string) {
   try {
+    const existing = loadPersistedSupabaseConfig();
     const configData = {
       supabaseUrl: url.trim(),
       supabaseAnonKey: anonKey.trim(),
-      supabaseServiceKey: serviceKey ? serviceKey.trim() : ''
+      // Preserve server-side service key if present in local file; never accept it over HTTP
+      ...(existing.supabaseServiceKey && !process.env.SUPABASE_SERVICE_ROLE_KEY
+        ? { supabaseServiceKey: existing.supabaseServiceKey }
+        : {})
     };
     fs.writeFileSync(CONFIG_FILE_PATH, JSON.stringify(configData, null, 2), 'utf-8');
 
@@ -64,13 +74,13 @@ function savePersistedSupabaseConfig(url: string, anonKey: string, serviceKey?: 
       process.env.SUPABASE_URL = configData.supabaseUrl;
       process.env.VITE_SUPABASE_URL = configData.supabaseUrl;
     }
-    if (configData.supabaseServiceKey) {
-      process.env.SUPABASE_SERVICE_ROLE_KEY = configData.supabaseServiceKey;
-    }
     if (configData.supabaseAnonKey) {
       process.env.VITE_SUPABASE_ANON_KEY = configData.supabaseAnonKey;
     }
-    return configData;
+    return {
+      supabaseUrl: configData.supabaseUrl,
+      supabaseAnonKey: configData.supabaseAnonKey
+    };
   } catch (err) {
     console.warn('Could not save persisted supabase config:', err);
     return null;
@@ -85,17 +95,17 @@ function getJwtRole(token?: string): string | null {
       const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
       return payload.role || null;
     }
-  } catch (e) {
+  } catch {
     // ignore JWT parse errors
   }
   return null;
 }
 
-// Lazy Supabase Admin Client
-function getSupabaseAdminClient(customUrl?: string, customKey?: string) {
-  loadPersistedSupabaseConfig();
-  const url = customUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-  const serviceKey = customKey || process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+// Lazy Supabase Admin Client (strictly uses server-configured credentials)
+function getSupabaseAdminClient() {
+  const cfg = loadPersistedSupabaseConfig();
+  const url = cfg.supabaseUrl;
+  const serviceKey = cfg.supabaseServiceKey || cfg.supabaseAnonKey;
   if (!url || !serviceKey) return null;
   try {
     return createClient(url, serviceKey, {
@@ -109,6 +119,12 @@ function getSupabaseAdminClient(customUrl?: string, customKey?: string) {
     return null;
   }
 }
+
+const ALLOWED_STAFF_ROLES = new Set([
+  'SUPER_ADMIN', 'ADMIN', 'FLOOR_MANAGER', 'SERVICE_ADVISOR', 'MECHANIC',
+  'PAINTER', 'DENTER', 'DELIVERY_BOY', 'AC_SPECIALIST', 'ELECTRICIAN', 'TIRE_SPECIALIST',
+  'VENDOR', 'CUSTOMER'
+]);
 
 // CENTRAL UNIFIED STORE FILE PERSISTENCE (Syncs laptop and mobile real-time)
 const CENTRAL_STORE_FILE_PATH = path.join(process.cwd(), '.central_store.json');
@@ -915,6 +931,20 @@ async function startServer() {
   // API Endpoints
   app.get('/api/health', (req, res) => {
     res.json({ status: 'ok', service: 'AutoCraft Workshop Backend', timestamp: new Date().toISOString() });
+  });
+
+  // Serve extracted base64 media assets locally with strict path sanitization
+  app.get('/api/media/:filename', (req, res) => {
+    const safeName = path.basename(req.params.filename || '');
+    if (!safeName || !/^[a-zA-Z0-9._-]+$/.test(safeName)) {
+      return res.status(400).json({ error: 'Invalid media filename' });
+    }
+    const filePath = path.resolve(MEDIA_STORE_DIR, safeName);
+    if (!filePath.startsWith(path.resolve(MEDIA_STORE_DIR) + path.sep) || !fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Media file not found' });
+    }
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    return res.sendFile(filePath);
   });
 
   // AI-Powered License Plate Scanner using Gemini Vision
@@ -3378,67 +3408,15 @@ Return valid JSON ONLY.`;
   app.post('/api/central/auth/login', async (req, res) => {
     try {
       const { identifier, password } = req.body;
-      if (!identifier) {
-        return res.status(400).json({ success: false, error: 'Email address is required' });
+      if (!identifier || !password || !String(password).trim()) {
+        return res.status(400).json({ success: false, error: 'Email address and password are required.' });
       }
 
-      const cleanId = identifier.trim().toLowerCase();
-      const cleanPass = (password || '').trim();
+      const cleanId = String(identifier).trim().toLowerCase();
+      const cleanPass = String(password).trim();
       const store = loadCentralStore();
 
-      // 1. Super Admin email logins (admin@fixocar.com, admin@workshop.fixocar.com, or admin)
-      if (['admin@fixocar.com', 'admin@workshop.fixocar.com', 'admin', 'emp-admin'].includes(cleanId) &&
-          (!cleanPass || ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass))) {
-        const empInStore = store.employees.find((e: any) => e.id === 'emp-admin' || e.email === 'admin@fixocar.com' || e.loginId === 'admin');
-        return res.json({
-          success: true,
-          user: {
-            id: 'emp-admin',
-            name: empInStore?.name || 'Super Admin',
-            loginId: 'admin@fixocar.com',
-            email: 'admin@fixocar.com',
-            phone: empInStore?.phone || '9820011223',
-            role: 'SUPER_ADMIN',
-            userType: 'ADMIN',
-            employeeId: 'emp-admin',
-            specializedTeam: empInStore?.specializedTeam || 'Management',
-            employmentType: empInStore?.employmentType || 'PAYROLL',
-            workshopId: empInStore?.workshopId,
-            workshopName: empInStore?.workshopName,
-            cityId: empInStore?.cityId,
-            cityName: empInStore?.cityName,
-            loggedInAt: new Date().toISOString()
-          }
-        });
-      }
-
-      // 2. Taifur Admin email logins (taifur@fixocar.com, taifur@workshop.fixocar.com, or taifur)
-      if (['taifur@fixocar.com', 'taifur@workshop.fixocar.com', 'taifur', 'emp-taifur'].includes(cleanId) &&
-          (!cleanPass || ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass))) {
-        const empInStore = store.employees.find((e: any) => e.id === 'emp-taifur' || e.email === 'taifur@fixocar.com' || e.loginId === 'taifur');
-        return res.json({
-          success: true,
-          user: {
-            id: 'emp-taifur',
-            name: empInStore?.name || 'Taifur',
-            loginId: 'taifur@fixocar.com',
-            email: 'taifur@fixocar.com',
-            phone: empInStore?.phone || '9820011224',
-            role: 'ADMIN',
-            userType: 'ADMIN',
-            employeeId: 'emp-taifur',
-            specializedTeam: empInStore?.specializedTeam || 'Management',
-            employmentType: empInStore?.employmentType || 'PAYROLL',
-            workshopId: empInStore?.workshopId,
-            workshopName: empInStore?.workshopName,
-            cityId: empInStore?.cityId,
-            cityName: empInStore?.cityName,
-            loggedInAt: new Date().toISOString()
-          }
-        });
-      }
-
-      // 3. Search in Central Store Employees by Email Address (or fallback loginId / name)
+      // 1. Verify against Central Store Employees using constant-time comparison (no empty or hardcoded defaults)
       const matchedEmp = store.employees.find((e: any) =>
         (e.email && e.email.toLowerCase() === cleanId) ||
         (e.loginId && e.loginId.toLowerCase() === cleanId) ||
@@ -3447,9 +3425,8 @@ Return valid JSON ONLY.`;
       );
 
       if (matchedEmp) {
-        const expectedPass = matchedEmp.password || '123456';
-        const isPassValid = !cleanPass || cleanPass === expectedPass || ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass);
-        if (isPassValid) {
+        const expectedPass = String(matchedEmp.password || '').trim();
+        if (expectedPass && safeTimingEqual(cleanPass, expectedPass)) {
           const role = matchedEmp.role || 'MECHANIC';
           const userEmail = matchedEmp.email || (cleanId.includes('@') ? cleanId : `${cleanId}@fixocar.com`);
           return res.json({
@@ -3459,8 +3436,8 @@ Return valid JSON ONLY.`;
               name: matchedEmp.name,
               loginId: userEmail,
               email: userEmail,
-              phone: matchedEmp.phone || '9820011223',
-              role: role,
+              phone: matchedEmp.phone || '',
+              role,
               userType: (role === 'SUPER_ADMIN' || role === 'ADMIN') ? 'ADMIN' : 'EMPLOYEE',
               employeeId: matchedEmp.id,
               specializedTeam: matchedEmp.specializedTeam || 'General',
@@ -3473,42 +3450,43 @@ Return valid JSON ONLY.`;
             }
           });
         }
+        return res.status(401).json({ success: false, error: 'Invalid work email address or password.' });
       }
 
-      // 4. Fallback to Supabase employees table
+      // 2. Fallback: verify password strictly via Supabase Auth (never passwordless table lookup)
       const client = getSupabaseAdminClient();
       if (client) {
-        const { data: supaEmps } = await client.from('employees').select('*');
-        if (supaEmps && supaEmps.length > 0) {
-          const supaMatched = supaEmps.find((e: any) =>
-            (e.email && e.email.toLowerCase() === cleanId) ||
-            (e.login_id && e.login_id.toLowerCase() === cleanId) ||
-            (e.id && e.id.toLowerCase() === cleanId)
-          );
-          if (supaMatched) {
-            const role = supaMatched.role || 'MECHANIC';
-            const userEmail = supaMatched.email || (cleanId.includes('@') ? cleanId : `${cleanId}@fixocar.com`);
-            return res.json({
-              success: true,
-              user: {
-                id: supaMatched.id,
-                name: supaMatched.name,
-                loginId: userEmail,
-                email: userEmail,
-                phone: supaMatched.phone || '9820011223',
-                role: role,
-                userType: (role === 'SUPER_ADMIN' || role === 'ADMIN') ? 'ADMIN' : 'EMPLOYEE',
-                employeeId: supaMatched.id,
-                specializedTeam: supaMatched.specialized_team || 'General',
-                workshopId: supaMatched.workshop_id || null,
-                workshopName: supaMatched.workshop_name || null,
-                cityId: supaMatched.city_id || null,
-                cityName: supaMatched.city_name || null,
-                employmentType: supaMatched.employment_type || 'PAYROLL',
-                loggedInAt: new Date().toISOString()
-              }
-            });
-          }
+        const candidateEmail = cleanId.includes('@') ? cleanId : `${cleanId}@workshop.fixocar.com`;
+        const { data: authData, error: authErr } = await client.auth.signInWithPassword({
+          email: candidateEmail,
+          password: cleanPass
+        });
+        if (!authErr && authData?.user) {
+          const appMeta = authData.user.app_metadata || {};
+          const userMeta = authData.user.user_metadata || {};
+          const role = (typeof appMeta.role === 'string' && ALLOWED_STAFF_ROLES.has(appMeta.role))
+            ? appMeta.role
+            : 'MECHANIC';
+          return res.json({
+            success: true,
+            user: {
+              id: authData.user.id,
+              name: userMeta.name || candidateEmail.split('@')[0],
+              loginId: candidateEmail,
+              email: authData.user.email || candidateEmail,
+              phone: userMeta.phone || '',
+              role,
+              userType: (role === 'SUPER_ADMIN' || role === 'ADMIN') ? 'ADMIN' : 'EMPLOYEE',
+              employeeId: appMeta.employee_id || authData.user.id,
+              specializedTeam: userMeta.specialized_team || 'General',
+              workshopId: appMeta.workshop_id || null,
+              workshopName: appMeta.workshop_name || null,
+              cityId: appMeta.city_id || null,
+              cityName: appMeta.city_name || null,
+              employmentType: appMeta.employment_type || 'PAYROLL',
+              loggedInAt: new Date().toISOString()
+            }
+          });
         }
       }
 
@@ -3524,45 +3502,64 @@ Return valid JSON ONLY.`;
   // ==========================================
 
   // Check Supabase Auth configuration status
-  app.get('/api/supabase/status', (req, res) => {
-    const persisted = loadPersistedSupabaseConfig() || {};
-    const url = persisted.supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-    const hasServiceKey = Boolean(persisted.supabaseServiceKey || process.env.SUPABASE_SERVICE_ROLE_KEY);
-    const hasAnonKey = Boolean(persisted.supabaseAnonKey || process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY);
+  app.get('/api/supabase/status', (_req, res) => {
+    const cfg = loadPersistedSupabaseConfig();
+    const hasServiceKey = Boolean(cfg.supabaseServiceKey);
+    const hasAnonKey = Boolean(cfg.supabaseAnonKey);
 
     res.json({
-      configured: Boolean(url && (hasServiceKey || hasAnonKey)),
+      configured: Boolean(cfg.supabaseUrl && (hasServiceKey || hasAnonKey)),
       hasAdminServiceKey: hasServiceKey,
       hasAnonKey,
-      supabaseUrl: url ? url.replace(/(https:\/\/[^.]+).*/, '$1.supabase.co') : null
+      supabaseUrl: cfg.supabaseUrl ? cfg.supabaseUrl.replace(/(https:\/\/[^.]+).*/, '$1.supabase.co') : null
     });
   });
 
-  // GET server-stored Supabase credentials for all connected devices
-  app.get('/api/supabase/config', (req, res) => {
+  // GET public server-stored Supabase config (NEVER exposes SUPABASE_SERVICE_ROLE_KEY)
+  app.get('/api/supabase/config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate, max-age=0');
     res.setHeader('Pragma', 'no-cache');
     res.setHeader('Expires', '0');
-    const persisted = loadPersistedSupabaseConfig() || {};
-    const url = persisted.supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-    const anonKey = persisted.supabaseAnonKey || process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || '';
-    const serviceKey = persisted.supabaseServiceKey || process.env.SUPABASE_SERVICE_ROLE_KEY || '';
+    const cfg = loadPersistedSupabaseConfig();
 
     res.json({
-      configured: Boolean(url && (anonKey || serviceKey)),
-      supabaseUrl: url,
-      supabaseAnonKey: anonKey,
-      supabaseServiceKey: serviceKey
+      configured: Boolean(cfg.supabaseUrl && cfg.supabaseAnonKey),
+      supabaseUrl: cfg.supabaseUrl,
+      supabaseAnonKey: cfg.supabaseAnonKey,
+      hasServerServiceKey: Boolean(cfg.supabaseServiceKey)
     });
   });
 
-  // POST update server-stored Supabase credentials globally
+  // POST update public Supabase URL/anon key only (requires ADMIN_CONFIG_TOKEN; rejects service_role over HTTP)
   app.post('/api/supabase/config', (req, res) => {
-    const { supabaseUrl = '', supabaseAnonKey = '', supabaseServiceKey = '' } = req.body;
-    const saved = savePersistedSupabaseConfig(supabaseUrl, supabaseAnonKey, supabaseServiceKey);
-    res.json({
-      success: true,
-      configured: Boolean(supabaseUrl && (supabaseAnonKey || supabaseServiceKey)),
+    const adminToken = (process.env.ADMIN_CONFIG_TOKEN || '').trim();
+    const providedToken = String(req.headers['x-admin-token'] || '').trim();
+
+    if (!adminToken) {
+      return res.status(403).json({
+        success: false,
+        error: 'Remote Supabase config updates are disabled. Set ADMIN_CONFIG_TOKEN on the server or configure env vars directly.'
+      });
+    }
+    if (!safeTimingEqual(providedToken, adminToken)) {
+      return res.status(401).json({
+        success: false,
+        error: 'Unauthorized: invalid admin configuration token.'
+      });
+    }
+
+    const { supabaseUrl = '', supabaseAnonKey = '', supabaseServiceKey } = req.body || {};
+    if (supabaseServiceKey) {
+      return res.status(400).json({
+        success: false,
+        error: 'SUPABASE_SERVICE_ROLE_KEY cannot be submitted over HTTP. Set it as a server environment variable.'
+      });
+    }
+
+    const saved = savePersistedPublicSupabaseConfig(String(supabaseUrl), String(supabaseAnonKey));
+    return res.json({
+      success: Boolean(saved),
+      configured: Boolean(saved?.supabaseUrl && saved?.supabaseAnonKey),
       config: saved
     });
   });
@@ -3611,8 +3608,8 @@ Return valid JSON ONLY.`;
       const { data: buckets } = await client.storage.listBuckets();
       const attachmentsBucket = buckets?.find((b: any) => b.name === 'job-attachments');
       
-      const persisted = loadPersistedSupabaseConfig() || {};
-      const url = persisted.supabaseUrl || process.env.SUPABASE_URL || DEFAULT_SUPABASE_URL;
+      const persisted = loadPersistedSupabaseConfig();
+      const url = persisted.supabaseUrl;
 
       res.json({
         success: true,
@@ -3869,22 +3866,25 @@ Return valid JSON ONLY.`;
 
   // Helper: Post-Signup Hook to auto-push new users from auth layer to public.employees
   async function executePostSignupHook(
-    client: any, 
-    authUser: { id: string; email?: string; user_metadata?: any; raw_user_meta_data?: any }
+    client: any,
+    authUser: { id: string; email?: string; user_metadata?: any; raw_user_meta_data?: any; app_metadata?: any; raw_app_meta_data?: any }
   ) {
-    const meta = authUser.user_metadata || authUser.raw_user_meta_data || {};
-    const email = (authUser.email || meta.email || `${authUser.id.slice(0, 8)}@workshop.fixocar.com`).toLowerCase().trim();
-    const empId = meta.employee_id || `emp-${authUser.id.replace(/-/g, '').slice(0, 8)}`;
-    const name = meta.name || meta.full_name || email.split('@')[0] || 'New Staff';
-    const role = meta.role || 'MECHANIC';
-    const phone = meta.phone || '9820011223';
-    const specializedTeam = meta.specialized_team || meta.specializedTeam || 'General';
-    const loginId = meta.login_id || meta.loginId || email.split('@')[0];
-    const employmentType = meta.employment_type || meta.employmentType || 'PAYROLL';
-    const cityId = meta.city_id || meta.cityId || null;
-    const cityName = meta.city_name || meta.cityName || null;
-    const workshopId = meta.workshop_id || meta.workshopId || null;
-    const workshopName = meta.workshop_name || meta.workshopName || null;
+    const userMeta = authUser.user_metadata || authUser.raw_user_meta_data || {};
+    const appMeta = authUser.app_metadata || authUser.raw_app_meta_data || {};
+    const email = (authUser.email || userMeta.email || `${authUser.id.slice(0, 8)}@workshop.fixocar.com`).toLowerCase().trim();
+    const empId = appMeta.employee_id || `emp-${authUser.id.replace(/-/g, '').slice(0, 8)}`;
+    const name = userMeta.name || userMeta.full_name || email.split('@')[0] || 'New Staff';
+    // Never trust user-editable user_metadata for authorization roles
+    const rawRole = typeof appMeta.role === 'string' ? appMeta.role.toUpperCase() : '';
+    const role = ALLOWED_STAFF_ROLES.has(rawRole) ? rawRole : 'MECHANIC';
+    const phone = userMeta.phone || '';
+    const specializedTeam = userMeta.specialized_team || userMeta.specializedTeam || 'General';
+    const loginId = userMeta.login_id || userMeta.loginId || email.split('@')[0];
+    const employmentType = appMeta.employment_type || userMeta.employment_type || 'PAYROLL';
+    const cityId = appMeta.city_id || null;
+    const cityName = appMeta.city_name || null;
+    const workshopId = appMeta.workshop_id || null;
+    const workshopName = appMeta.workshop_name || null;
 
     const dbPayload = {
       id: empId,
@@ -3895,10 +3895,9 @@ Return valid JSON ONLY.`;
       specialized_team: specializedTeam,
       status: 'AVAILABLE',
       active_jobs_count: 0,
-      avatar_url: meta.avatar_url || meta.avatarUrl || null,
+      avatar_url: userMeta.avatar_url || userMeta.avatarUrl || null,
       login_id: loginId,
-      password_hash: meta.password_hash || meta.password || 'password123',
-      base_salary: meta.base_salary || meta.baseSalary || 0,
+      base_salary: 0,
       employment_type: employmentType,
       city_id: cityId,
       city_name: cityName,
@@ -3929,10 +3928,9 @@ Return valid JSON ONLY.`;
       specializedTeam,
       status: 'AVAILABLE',
       activeJobsCount: 0,
-      avatarUrl: meta.avatar_url || meta.avatarUrl || null,
+      avatarUrl: userMeta.avatar_url || userMeta.avatarUrl || null,
       loginId,
-      password: meta.password_hash || meta.password || 'password123',
-      baseSalary: meta.base_salary || meta.baseSalary || 0,
+      baseSalary: 0,
       employmentType,
       cityId,
       cityName,
@@ -3942,15 +3940,15 @@ Return valid JSON ONLY.`;
     };
   }
 
-  // Server Hook / Endpoint: Post-Signup Trigger API
+  // Server Hook / Endpoint: Post-Signup Trigger API (server credentials only)
   app.post('/api/supabase/auth/post-signup-hook', async (req, res) => {
     try {
-      const { user, supabaseUrl, supabaseServiceKey, supabaseAnonKey } = req.body;
+      const { user } = req.body || {};
       if (!user || !user.id) {
         return res.status(400).json({ error: 'Valid user object with ID is required for post-signup hook.' });
       }
 
-      const client = getSupabaseAdminClient(supabaseUrl, supabaseServiceKey || supabaseAnonKey);
+      const client = getSupabaseAdminClient();
       const employee = await executePostSignupHook(client, user);
 
       return res.json({
@@ -3964,68 +3962,67 @@ Return valid JSON ONLY.`;
     }
   });
 
-  // Server Endpoint: Signup New User and Trigger Immediate Push to Employees Table
+  // Server Endpoint: Signup New User (always assigns lowest-privilege role on self-signup)
   app.post('/api/supabase/auth/signup', async (req, res) => {
     try {
-      const { 
-        email, 
-        password, 
-        name, 
-        role = 'MECHANIC', 
-        phone, 
-        specializedTeam = 'General', 
-        workshopId, 
-        cityName, 
-        supabaseUrl, 
-        supabaseServiceKey, 
-        supabaseAnonKey 
-      } = req.body;
+      const {
+        email,
+        password,
+        name,
+        phone,
+        specializedTeam = 'General',
+        workshopId,
+        cityName
+      } = req.body || {};
 
       if (!email || !password) {
         return res.status(400).json({ error: 'Email and password are required for sign up.' });
       }
 
-      const cleanEmail = email.trim().toLowerCase();
-      const client = getSupabaseAdminClient(supabaseUrl, supabaseServiceKey || supabaseAnonKey);
+      const cleanEmail = String(email).trim().toLowerCase();
+      const client = getSupabaseAdminClient();
 
       let authUser: any = null;
 
       if (client && client.auth?.admin) {
         const { data: created, error: createErr } = await client.auth.admin.createUser({
           email: cleanEmail,
-          password: password.trim(),
+          password: String(password).trim(),
           email_confirm: true,
+          app_metadata: {
+            role: 'MECHANIC',
+            workshop_id: workshopId || null,
+            city_name: cityName || null
+          },
           user_metadata: {
             name: name || cleanEmail.split('@')[0],
-            role,
-            phone: phone || '9820011223',
+            phone: phone || '',
             specialized_team: specializedTeam,
-            workshop_id: workshopId,
-            city_name: cityName,
             login_id: cleanEmail.split('@')[0]
           }
         });
 
         if (createErr) {
           if (createErr.message?.includes('already') || createErr.status === 422) {
-            const { data: userList } = await client.auth.admin.listUsers();
-            authUser = userList?.users?.find((u: any) => u.email?.toLowerCase() === cleanEmail);
-          } else {
-            return res.status(400).json({ success: false, error: createErr.message });
+            return res.status(409).json({ success: false, error: 'An account with this email already exists.' });
           }
-        } else {
-          authUser = created?.user;
+          return res.status(400).json({ success: false, error: createErr.message });
         }
+        authUser = created?.user;
       }
 
       if (!authUser) {
         authUser = {
           id: `usr-${Date.now().toString().slice(-6)}`,
           email: cleanEmail,
+          app_metadata: {
+            role: 'MECHANIC',
+            workshop_id: workshopId || null,
+            city_name: cityName || null
+          },
           user_metadata: {
             name: name || cleanEmail.split('@')[0],
-            role,
-            phone: phone || '9820011223',
+            phone: phone || '',
             specialized_team: specializedTeam,
             login_id: cleanEmail.split('@')[0]
           }
@@ -4036,7 +4033,7 @@ Return valid JSON ONLY.`;
 
       return res.json({
         success: true,
-        message: `User signed up and pushed to public.employees table`,
+        message: 'User signed up and pushed to public.employees table',
         user: authUser,
         employee
       });
@@ -4049,10 +4046,10 @@ Return valid JSON ONLY.`;
   // Diagnostic utility endpoint to verify if Supabase 'auth.users' is in sync with 'public.employees'
   app.post('/api/supabase/admin/diagnose-sync', async (req, res) => {
     try {
-      const { supabaseUrl, supabaseServiceKey, supabaseAnonKey, localEmployees = [] } = req.body;
-      const url = supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-      const serviceKey = supabaseServiceKey || process.env.SUPABASE_SERVICE_ROLE_KEY;
-      const anonKey = supabaseAnonKey || process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+      const { localEmployees = [] } = req.body || {};
+      const cfg = loadPersistedSupabaseConfig();
+      const url = cfg.supabaseUrl;
+      const serviceKey = cfg.supabaseServiceKey;
 
       const warnings: string[] = [];
       const recommendations: string[] = [];
@@ -4061,31 +4058,31 @@ Return valid JSON ONLY.`;
         return res.json({
           success: false,
           isConfigured: false,
-          error: 'Supabase URL is not configured.',
-          recommendations: ['Enter your Supabase URL in Database Settings']
+          error: 'Supabase URL is not configured on the server.',
+          recommendations: ['Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY in backend environment variables.']
         });
       }
 
-      const client = getSupabaseAdminClient(url, serviceKey || anonKey);
+      const client = getSupabaseAdminClient();
       if (!client) {
         return res.json({
           success: false,
           isConfigured: false,
           error: 'Failed to initialize Supabase client.',
-          recommendations: ['Verify Supabase URL and API keys in Database Settings.']
+          recommendations: ['Verify SUPABASE_URL and API keys on the backend server.']
         });
       }
 
-      const hasServiceRoleKey = Boolean(serviceKey && serviceKey.length > 20);
+      const hasServiceRoleKey = Boolean(serviceKey && getJwtRole(serviceKey) === 'service_role');
       if (!hasServiceRoleKey) {
-        warnings.push('Supabase Service Role Key is missing. Standard anon key can only query public.employees, not auth.users.');
-        recommendations.push('Provide the Supabase service_role key in Database Settings to allow querying and auto-syncing auth.users directly.');
+        warnings.push('Server-side SUPABASE_SERVICE_ROLE_KEY is missing or invalid. Standard anon key cannot query auth.users.');
+        recommendations.push('Set SUPABASE_SERVICE_ROLE_KEY as a backend environment variable.');
       }
 
       // Fetch records from public.employees table
       let dbEmployees: any[] = [];
       try {
-        const { data, error } = await client.from('employees').select('*');
+        const { data, error } = await client.from('employees').select('id, name, email, login_id, role');
         if (error) {
           warnings.push(`DB Query error on public.employees: ${error.message}`);
         } else {
@@ -4202,50 +4199,35 @@ Return valid JSON ONLY.`;
   // Sync / Create / Update / Delete User Credential in Supabase Auth & Database
   app.post('/api/supabase/admin/sync-user', async (req, res) => {
     try {
-      const { 
-        action = 'update', 
-        employee, 
-        newPassword, 
-        supabaseUrl, 
-        supabaseServiceKey,
-        supabaseAnonKey 
-      } = req.body;
+      const {
+        action = 'update',
+        employee,
+        newPassword
+      } = req.body || {};
 
       if (!employee || !employee.id) {
         return res.status(400).json({ error: 'employee data with valid ID is required' });
       }
 
-      const activeUrl = supabaseUrl || process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
-      const activeServiceKey = supabaseServiceKey || process.env.SUPABASE_SERVICE_ROLE_KEY;
-      const activeAnonKey = supabaseAnonKey || process.env.VITE_SUPABASE_ANON_KEY;
-
+      const cfg = loadPersistedSupabaseConfig();
+      const activeServiceKey = cfg.supabaseServiceKey;
       const serviceKeyRole = getJwtRole(activeServiceKey);
-      const anonKeyRole = getJwtRole(activeAnonKey);
+      const hasKey = Boolean(activeServiceKey || cfg.supabaseAnonKey);
 
-      const keyToUse = activeServiceKey || activeAnonKey;
-      const hasKey = Boolean(keyToUse && keyToUse.length > 10);
-
-      // Create admin client if key exists
-      const client = getSupabaseAdminClient(
-        activeUrl, 
-        keyToUse
-      );
+      const client = getSupabaseAdminClient();
 
       // Sanitize email and password for Supabase Auth requirements
       const rawId = (employee.loginId || employee.id || 'user').toString().replace(/[^a-zA-Z0-9._-]/g, '');
       const email = (employee.email && employee.email.includes('@') ? employee.email : `${rawId}@workshop.fixocar.com`).trim().toLowerCase();
-      
-      let rawPass = (newPassword || employee.password || 'password123').toString().trim();
-      if (rawPass.length < 6) {
-        rawPass = rawPass.padEnd(6, '0');
-      }
-      const password = rawPass;
+
+      const rawPass = (newPassword || employee.password || '').toString().trim();
+      const password = rawPass.length > 0 && rawPass.length < 6 ? rawPass.padEnd(6, '0') : rawPass;
 
       if (!client) {
         return res.json({
           success: true,
           authSynced: false,
-          message: 'Saved in local engine. Note: Connect Supabase in settings to sync live to Supabase Auth.',
+          message: 'Saved in local engine. Note: Configure Supabase on the server to sync live to Supabase Auth.',
           employee
         });
       }
@@ -4254,11 +4236,10 @@ Return valid JSON ONLY.`;
       let authUserId: string | null = null;
       let syncNotes = '';
 
-      // Check if user accidentally pasted anon key in service_role box
       if (activeServiceKey && serviceKeyRole === 'anon') {
-        syncNotes = '⚠️ Auth Error: You pasted the public "anon" key into the Service Role Key box! Please paste the secret "service_role" key from Supabase Dashboard -> Project Settings -> API.';
+        syncNotes = 'Auth Error: Server SUPABASE_SERVICE_ROLE_KEY is actually an anon key.';
       } else if (!activeServiceKey) {
-        syncNotes = '⚠️ Auth Skipped: Service Role Key is empty. Go to Configure Supabase and paste your secret service_role key.';
+        syncNotes = 'Auth Skipped: Set SUPABASE_SERVICE_ROLE_KEY as a backend environment variable.';
       }
 
       // Check if this is a delete action
@@ -4296,20 +4277,25 @@ Return valid JSON ONLY.`;
             );
 
             if (existingUser) {
-              // Update existing user in Supabase Auth
+              // Store authorization claims in app_metadata (never user-editable user_metadata)
+              const safeRole = ALLOWED_STAFF_ROLES.has(String(employee.role || '').toUpperCase())
+                ? String(employee.role).toUpperCase()
+                : 'MECHANIC';
               const updatePayload: any = {
-                user_metadata: {
+                app_metadata: {
                   employee_id: employee.id,
+                  role: safeRole,
+                  workshop_id: employee.workshopId || null,
+                  workshop_name: employee.workshopName || null,
+                  city_id: employee.cityId || null,
+                  city_name: employee.cityName || null,
+                  employment_type: employee.employmentType || 'PAYROLL'
+                },
+                user_metadata: {
                   name: employee.name,
-                  role: employee.role,
                   phone: employee.phone,
                   specialized_team: employee.specializedTeam,
-                  workshop_id: employee.workshopId,
-                  workshop_name: employee.workshopName,
-                  city_id: employee.cityId,
-                  city_name: employee.cityName,
-                  login_id: employee.loginId,
-                  employment_type: employee.employmentType
+                  login_id: employee.loginId
                 }
               };
 
@@ -4333,24 +4319,31 @@ Return valid JSON ONLY.`;
                 authUserId = updated?.user?.id || existingUser.id;
                 syncNotes = `Updated user in Supabase Auth (${email})`;
               }
+            } else if (!password) {
+              syncNotes = 'Auth skipped for new user: explicit password is required to create an Auth account.';
             } else {
+              const safeRole = ALLOWED_STAFF_ROLES.has(String(employee.role || '').toUpperCase())
+                ? String(employee.role).toUpperCase()
+                : 'MECHANIC';
               // Create user in Supabase Auth
               const { data: created, error: createErr } = await client.auth.admin.createUser({
                 email,
                 password,
                 email_confirm: true,
-                user_metadata: {
+                app_metadata: {
                   employee_id: employee.id,
+                  role: safeRole,
+                  workshop_id: employee.workshopId || null,
+                  workshop_name: employee.workshopName || null,
+                  city_id: employee.cityId || null,
+                  city_name: employee.cityName || null,
+                  employment_type: employee.employmentType || 'PAYROLL'
+                },
+                user_metadata: {
                   name: employee.name,
-                  role: employee.role,
                   phone: employee.phone,
                   specialized_team: employee.specializedTeam,
-                  workshop_id: employee.workshopId,
-                  workshop_name: employee.workshopName,
-                  city_id: employee.cityId,
-                  city_name: employee.cityName,
-                  login_id: employee.loginId,
-                  employment_type: employee.employmentType
+                  login_id: employee.loginId
                 }
               });
 
@@ -4360,7 +4353,7 @@ Return valid JSON ONLY.`;
                   authSynced = true;
                   syncNotes = `User already exists in Supabase Auth (${email})`;
                 } else if (createErr.message?.includes('JWT') || createErr.status === 401) {
-                  syncNotes = 'Auth error: The Service Role Key provided is invalid or unauthorized. Paste your secret service_role key from Supabase Project Settings -> API.';
+                  syncNotes = 'Auth error: Server SUPABASE_SERVICE_ROLE_KEY is invalid or unauthorized.';
                 } else {
                   syncNotes = `Auth create error: ${createErr.message}`;
                 }
@@ -4376,7 +4369,7 @@ Return valid JSON ONLY.`;
           syncNotes = `Auth failed: ${authAdminErr.message}`;
         }
       } else {
-        syncNotes = 'Database table updated. (Provide Service Role Key to sync to Auth -> Users)';
+        syncNotes = 'Database table updated. (Set SUPABASE_SERVICE_ROLE_KEY on server to sync to Auth -> Users)';
       }
 
       // 2. Upsert employee record into public.employees table
@@ -4424,111 +4417,49 @@ Return valid JSON ONLY.`;
   // Verify credentials and authenticate against Supabase
   app.post('/api/supabase/auth/login', async (req, res) => {
     try {
-      const { identifier, password, supabaseUrl, supabaseServiceKey, supabaseAnonKey } = req.body;
-      if (!identifier || !password) {
+      const { identifier, password } = req.body || {};
+      if (!identifier || !password || !String(password).trim()) {
         return res.status(400).json({ error: 'identifier and password are required' });
       }
 
-      const cleanId = identifier.trim().toLowerCase();
-      const cleanPass = password.trim();
-      console.log(`[AUTH_TRACE] Server /api/supabase/auth/login hit for cleanId: "${cleanId}"`);
-      const client = getSupabaseAdminClient(supabaseUrl, supabaseServiceKey || supabaseAnonKey);
+      const cleanId = String(identifier).trim().toLowerCase();
+      const cleanPass = String(password).trim();
+      const client = getSupabaseAdminClient();
 
       if (!client) {
-        console.warn('[AUTH_TRACE] Server failed to create Supabase Admin client.');
         return res.status(400).json({ success: false, error: 'Supabase URL & Key not configured on backend server.' });
       }
 
-      // Special fallback for Super Admin credentials
-      if ((cleanId === 'admin' || cleanId === 'emp-admin' || cleanId === 'admin@workshop.fixocar.com') && 
-          ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass)) {
-        console.log('[AUTH_TRACE] Super admin fallback matched on server.');
-        return res.json({
-          success: true,
-          source: 'SUPER_ADMIN_DEFAULT',
-          user: {
-            id: 'emp-admin',
-            name: 'Super Admin',
-            loginId: 'admin',
-            email: 'admin@workshop.fixocar.com',
-            phone: '9820011223',
-            role: 'SUPER_ADMIN',
-            userType: 'ADMIN',
-            employeeId: 'emp-admin',
-            specializedTeam: 'Management',
-            employmentType: 'PAYROLL',
-            loggedInAt: new Date().toISOString()
-          }
-        });
-      }
-
-      // Special fallback for Taifur credentials
-      if ((cleanId === 'taifur' || cleanId === 'emp-taifur' || cleanId === 'taifur@workshop.fixocar.com') && 
-          ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass)) {
-        console.log('[AUTH_TRACE] Taifur fallback matched on server.');
-        return res.json({
-          success: true,
-          source: 'TAIFUR_DEFAULT',
-          user: {
-            id: 'emp-taifur',
-            name: 'Taifur',
-            loginId: 'taifur',
-            email: 'taifur@workshop.fixocar.com',
-            phone: '9820011224',
-            role: 'ADMIN',
-            userType: 'ADMIN',
-            employeeId: 'emp-taifur',
-            specializedTeam: 'Management',
-            employmentType: 'PAYROLL',
-            loggedInAt: new Date().toISOString()
-          }
-        });
-      }
-
-      // 1. First check in public.employees table
+      // 1. Check in public.employees table (match email/login_id/id/phone strictly)
       const { data: employees, error: empDbErr } = await client.from('employees').select('*');
       if (empDbErr) {
         console.warn('[AUTH_TRACE] Error fetching public.employees on server:', empDbErr.message);
       }
       if (employees && employees.length > 0) {
-        const matched = employees.find((e: any) => 
+        const matched = employees.find((e: any) =>
           (e.login_id && e.login_id.toLowerCase() === cleanId) ||
           (e.email && e.email.toLowerCase() === cleanId) ||
           (e.id && e.id.toLowerCase() === cleanId) ||
-          (e.name && e.name.toLowerCase() === cleanId) ||
-          (e.name && e.name.toLowerCase().includes(cleanId)) ||
           (e.phone && e.phone.replace(/\D/g, '') === cleanId.replace(/\D/g, '') && cleanId.replace(/\D/g, '').length >= 10)
         );
 
         if (matched) {
-          console.log('[AUTH_TRACE] Server found matching record in public.employees:', {
-            id: matched.id,
-            name: matched.name,
-            email: matched.email,
-            login_id: matched.login_id,
-            role: matched.role
-          });
-          const expectedPass = matched.password_hash || matched.password || 'password123';
-          let isPasswordValid = (cleanPass === expectedPass) || 
-            ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass);
+          const expectedPass = String(matched.password_hash || matched.password || '').trim();
+          let isPasswordValid = Boolean(expectedPass && safeTimingEqual(cleanPass, expectedPass));
 
-          // If plain text didn't match, test with Supabase Auth API
+          // Always prefer/verify with Supabase Auth API when password hash does not match directly
           if (!isPasswordValid) {
             const candidateEmail = matched.email || `${matched.login_id || matched.id}@workshop.fixocar.com`;
             try {
-              console.log(`[AUTH_TRACE] Testing Supabase Auth signInWithPassword for matched employee email: ${candidateEmail}`);
               const { data: authData, error: authErr } = await client.auth.signInWithPassword({
                 email: candidateEmail,
                 password: cleanPass
               });
               if (authData?.user && !authErr) {
-                console.log('[AUTH_TRACE] Supabase Auth signInWithPassword verified password for email:', candidateEmail);
                 isPasswordValid = true;
-              } else if (authErr) {
-                console.warn('[AUTH_TRACE] Supabase Auth signInWithPassword error:', authErr.message);
               }
-            } catch (err) {
-              // Ignore auth API error
+            } catch {
+              // ignore auth API error
             }
           }
 
@@ -4597,26 +4528,28 @@ Return valid JSON ONLY.`;
           });
 
           if (authData?.user && !authErr) {
-            const meta = authData.user.user_metadata || (authData.user as any).raw_user_meta_data || {};
-            const role = meta.role || 'ADMIN';
+            const appMeta = (authData.user as any).app_metadata || (authData.user as any).raw_app_meta_data || {};
+            const userMeta = authData.user.user_metadata || (authData.user as any).raw_user_meta_data || {};
+            const rawRole = typeof appMeta.role === 'string' ? appMeta.role.toUpperCase() : '';
+            const role = ALLOWED_STAFF_ROLES.has(rawRole) ? rawRole : 'MECHANIC';
             return res.json({
               success: true,
               source: 'SUPABASE_AUTH',
               user: {
-                id: meta.employee_id || `emp-${authData.user.id.slice(0, 8)}`,
-                name: meta.name || meta.full_name || candidateEmail.split('@')[0],
-                loginId: meta.login_id || candidateEmail.split('@')[0],
+                id: appMeta.employee_id || `emp-${authData.user.id.slice(0, 8)}`,
+                name: userMeta.name || userMeta.full_name || candidateEmail.split('@')[0],
+                loginId: userMeta.login_id || candidateEmail.split('@')[0],
                 email: candidateEmail,
-                phone: meta.phone || '9820011223',
-                role: role,
+                phone: userMeta.phone || '',
+                role,
                 userType: role === 'SUPER_ADMIN' || role === 'ADMIN' ? 'ADMIN' : 'EMPLOYEE',
-                employeeId: meta.employee_id || `emp-${authData.user.id.slice(0, 8)}`,
-                specializedTeam: meta.specialized_team || 'Management',
-                workshopId: meta.workshop_id || null,
-                workshopName: meta.workshop_name || null,
-                cityId: meta.city_id || null,
-                cityName: meta.city_name || null,
-                employmentType: meta.employment_type || 'PAYROLL',
+                employeeId: appMeta.employee_id || `emp-${authData.user.id.slice(0, 8)}`,
+                specializedTeam: userMeta.specialized_team || 'General',
+                workshopId: appMeta.workshop_id || null,
+                workshopName: appMeta.workshop_name || null,
+                cityId: appMeta.city_id || null,
+                cityName: appMeta.city_name || null,
+                employmentType: appMeta.employment_type || 'PAYROLL',
                 loggedInAt: new Date().toISOString()
               }
             });
@@ -4656,7 +4589,7 @@ Return valid JSON ONLY.`;
               user_metadata: matchedAuthUser.user_metadata
             });
 
-            // Test signInWithPassword directly with matched user's email
+            // Verify password strictly via Supabase Auth signInWithPassword
             let authSuccess = false;
             if (matchedAuthUser.email) {
               try {
@@ -4667,35 +4600,34 @@ Return valid JSON ONLY.`;
                 if (testAuth?.user && !testErr) {
                   authSuccess = true;
                 }
-              } catch (err) {}
-            }
-
-            if (!authSuccess) {
-              authSuccess = ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass);
+              } catch {
+                // ignore auth error
+              }
             }
 
             if (authSuccess) {
-              const meta = matchedAuthUser.user_metadata || (matchedAuthUser as any).raw_user_meta_data || {};
-              const role = meta.role || 'ADMIN';
-              console.log('[AUTH_TRACE] Verified user identity against Supabase Auth admin record:', matchedAuthUser.email);
+              const appMeta = (matchedAuthUser as any).app_metadata || (matchedAuthUser as any).raw_app_meta_data || {};
+              const userMeta = matchedAuthUser.user_metadata || (matchedAuthUser as any).raw_user_meta_data || {};
+              const rawRole = typeof appMeta.role === 'string' ? appMeta.role.toUpperCase() : '';
+              const role = ALLOWED_STAFF_ROLES.has(rawRole) ? rawRole : 'MECHANIC';
               return res.json({
                 success: true,
                 source: 'SUPABASE_AUTH_ADMIN',
                 user: {
-                  id: meta.employee_id || `emp-${matchedAuthUser.id.slice(0, 8)}`,
-                  name: meta.name || meta.full_name || matchedAuthUser.email?.split('@')[0] || cleanId,
-                  loginId: meta.login_id || matchedAuthUser.email?.split('@')[0] || cleanId,
+                  id: appMeta.employee_id || `emp-${matchedAuthUser.id.slice(0, 8)}`,
+                  name: userMeta.name || userMeta.full_name || matchedAuthUser.email?.split('@')[0] || cleanId,
+                  loginId: userMeta.login_id || matchedAuthUser.email?.split('@')[0] || cleanId,
                   email: matchedAuthUser.email || `${cleanId}@workshop.fixocar.com`,
-                  phone: meta.phone || '9820011223',
-                  role: role,
+                  phone: userMeta.phone || '',
+                  role,
                   userType: role === 'SUPER_ADMIN' || role === 'ADMIN' ? 'ADMIN' : 'EMPLOYEE',
-                  employeeId: meta.employee_id || `emp-${matchedAuthUser.id.slice(0, 8)}`,
-                  specializedTeam: meta.specialized_team || 'Management',
-                  workshopId: meta.workshop_id || null,
-                  workshopName: meta.workshop_name || null,
-                  cityId: meta.city_id || null,
-                  cityName: meta.city_name || null,
-                  employmentType: meta.employment_type || 'PAYROLL',
+                  employeeId: appMeta.employee_id || `emp-${matchedAuthUser.id.slice(0, 8)}`,
+                  specializedTeam: userMeta.specialized_team || 'General',
+                  workshopId: appMeta.workshop_id || null,
+                  workshopName: appMeta.workshop_name || null,
+                  cityId: appMeta.city_id || null,
+                  cityName: appMeta.city_name || null,
+                  employmentType: appMeta.employment_type || 'PAYROLL',
                   loggedInAt: new Date().toISOString()
                 }
               });

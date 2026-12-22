@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.central_store.json
+.supabase_config.json
+.media_store/

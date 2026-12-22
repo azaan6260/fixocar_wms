@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
+import { App as CapApp } from '@capacitor/app';
 import { UserRole, JobCard, Employee, Vendor, AuthUser, isTabAllowedForRole, getDefaultTabForRole, normalizeTabId } from './types';
 import { 
   getJobCards, 
@@ -31,44 +32,43 @@ import { fetchServerSupabaseConfig } from './lib/supabaseClient';
 import { initOfflineSyncListeners, processOfflineQueue } from './lib/offlineSync';
 
 import { HeaderNav } from './components/HeaderNav';
-import { DashboardOverview } from './components/DashboardOverview';
-import { JobCardList } from './components/JobCardList';
-import { VehicleStatusPipelineView } from './components/VehicleStatusPipelineView';
-import { JobCardDetailView } from './components/JobCardDetailView';
-import { CreateJobCardModal } from './components/CreateJobCardModal';
-import { CustomerPortal } from './components/CustomerPortal';
-import { CustomerApprovalPortalModal } from './components/CustomerApprovalPortalModal';
-import { FloorManagerQCModal } from './components/FloorManagerQCModal';
-import { DeliveryTrackingView } from './components/DeliveryTrackingView';
-import { VendorManagementView } from './components/VendorManagementView';
-import { RoleWorkspaceView } from './components/RoleWorkspaceView';
-import { LicensePlateScannerModal } from './components/LicensePlateScannerModal';
-import { SupabaseSettingsModal } from './components/SupabaseSettingsModal';
-import { EmployeeManagementView } from './components/EmployeeManagementView';
-import { CityWorkshopManagementView } from './components/CityWorkshopManagementView';
-import { InventoryView } from './components/InventoryView';
-import { StandardJobsManagementView } from './components/StandardJobsManagementView';
-import { ContractorPayoutsView } from './components/ContractorPayoutsView';
-import { DailyHuddleView } from './components/DailyHuddleView';
-import { GatePassCheckInView } from './components/GatePassCheckInView';
-import { JobCardQRModal } from './components/JobCardQRModal';
-import { LiveJobCardTrackerModal } from './components/LiveJobCardTrackerModal';
-import { OutsourcedJobsView } from './components/OutsourcedJobsView';
-import { PartOrderBasketView } from './components/PartOrderBasketView';
-import { InvoiceManagementView } from './components/InvoiceManagementView';
-import { AccountingAndExpensesView } from './components/AccountingAndExpensesView';
-import { CarModelsManagementView } from './components/CarModelsManagementView';
-import { RestrictedVehicleJobCardModal } from './components/RestrictedVehicleJobCardModal';
 import { ToastContainer } from './components/ToastContainer';
 import { UnifiedLoginModal } from './components/UnifiedLoginModal';
 import { CommonHomePage } from './components/CommonHomePage';
-import { CustomerDashboard } from './components/CustomerDashboard';
-import { AppVersionModal } from './components/AppVersionModal';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PullToRefresh } from './components/PullToRefresh';
-import { AIWorkshopAgentView } from './components/AIWorkshopAgentView';
 import { initMobileEnvironment, setupNativeBackButton } from './lib/mobileBridge';
+
+const DashboardOverview = lazy(() => import('./components/DashboardOverview').then(m => ({ default: m.DashboardOverview })));
+const JobCardList = lazy(() => import('./components/JobCardList').then(m => ({ default: m.JobCardList })));
+const VehicleStatusPipelineView = lazy(() => import('./components/VehicleStatusPipelineView').then(m => ({ default: m.VehicleStatusPipelineView })));
+const JobCardDetailView = lazy(() => import('./components/JobCardDetailView').then(m => ({ default: m.JobCardDetailView })));
+const CreateJobCardModal = lazy(() => import('./components/CreateJobCardModal').then(m => ({ default: m.CreateJobCardModal })));
+const CustomerApprovalPortalModal = lazy(() => import('./components/CustomerApprovalPortalModal').then(m => ({ default: m.CustomerApprovalPortalModal })));
+const FloorManagerQCModal = lazy(() => import('./components/FloorManagerQCModal').then(m => ({ default: m.FloorManagerQCModal })));
+const DeliveryTrackingView = lazy(() => import('./components/DeliveryTrackingView').then(m => ({ default: m.DeliveryTrackingView })));
+const VendorManagementView = lazy(() => import('./components/VendorManagementView').then(m => ({ default: m.VendorManagementView })));
+const RoleWorkspaceView = lazy(() => import('./components/RoleWorkspaceView').then(m => ({ default: m.RoleWorkspaceView })));
+const LicensePlateScannerModal = lazy(() => import('./components/LicensePlateScannerModal').then(m => ({ default: m.LicensePlateScannerModal })));
+const SupabaseSettingsModal = lazy(() => import('./components/SupabaseSettingsModal').then(m => ({ default: m.SupabaseSettingsModal })));
+const EmployeeManagementView = lazy(() => import('./components/EmployeeManagementView').then(m => ({ default: m.EmployeeManagementView })));
+const CityWorkshopManagementView = lazy(() => import('./components/CityWorkshopManagementView').then(m => ({ default: m.CityWorkshopManagementView })));
+const InventoryView = lazy(() => import('./components/InventoryView').then(m => ({ default: m.InventoryView })));
+const StandardJobsManagementView = lazy(() => import('./components/StandardJobsManagementView').then(m => ({ default: m.StandardJobsManagementView })));
+const ContractorPayoutsView = lazy(() => import('./components/ContractorPayoutsView').then(m => ({ default: m.ContractorPayoutsView })));
+const DailyHuddleView = lazy(() => import('./components/DailyHuddleView').then(m => ({ default: m.DailyHuddleView })));
+const GatePassCheckInView = lazy(() => import('./components/GatePassCheckInView').then(m => ({ default: m.GatePassCheckInView })));
+const JobCardQRModal = lazy(() => import('./components/JobCardQRModal').then(m => ({ default: m.JobCardQRModal })));
+const OutsourcedJobsView = lazy(() => import('./components/OutsourcedJobsView').then(m => ({ default: m.OutsourcedJobsView })));
+const PartOrderBasketView = lazy(() => import('./components/PartOrderBasketView').then(m => ({ default: m.PartOrderBasketView })));
+const InvoiceManagementView = lazy(() => import('./components/InvoiceManagementView').then(m => ({ default: m.InvoiceManagementView })));
+const AccountingAndExpensesView = lazy(() => import('./components/AccountingAndExpensesView').then(m => ({ default: m.AccountingAndExpensesView })));
+const CarModelsManagementView = lazy(() => import('./components/CarModelsManagementView').then(m => ({ default: m.CarModelsManagementView })));
+const RestrictedVehicleJobCardModal = lazy(() => import('./components/RestrictedVehicleJobCardModal').then(m => ({ default: m.RestrictedVehicleJobCardModal })));
+const CustomerDashboard = lazy(() => import('./components/CustomerDashboard').then(m => ({ default: m.CustomerDashboard })));
+const AppVersionModal = lazy(() => import('./components/AppVersionModal').then(m => ({ default: m.AppVersionModal })));
+const AIWorkshopAgentView = lazy(() => import('./components/AIWorkshopAgentView').then(m => ({ default: m.AIWorkshopAgentView })));
 
 export default function App() {
   // Authentication state
@@ -160,9 +160,11 @@ export default function App() {
       }
       // 3. Otherwise, on home page with no open modals -> close/exit the application
       else {
-        import('@capacitor/app').then(({ App: CapApp }) => {
+        try {
           CapApp.exitApp();
-        }).catch(() => {});
+        } catch {
+          // ignore on web
+        }
       }
     };
 
@@ -232,8 +234,6 @@ export default function App() {
 
     const setupBackButton = async () => {
       try {
-        const { App: CapApp } = await import('@capacitor/app');
-        
         backListener = await CapApp.addListener('backButton', () => {
           const state = uiStateRef.current;
           const openModalsInDom = document.querySelectorAll('.fixed.inset-0.z-50, .fixed.inset-0.z-40, [role="dialog"]');
@@ -629,19 +629,21 @@ export default function App() {
   if (authUser.userType === 'CUSTOMER') {
     return (
       <PullToRefresh onRefresh={handleRefreshAllData}>
-        <div className="min-h-screen bg-slate-950 font-sans">
-          <CustomerDashboard
-            onLogout={handleLogout}
-          />
-
-          {/* Render Customer Approval Modal if opened */}
-          {activeCardForCustomerPortal && (
-            <CustomerApprovalPortalModal
-              card={activeCardForCustomerPortal}
-              onClose={() => setCustomerPortalCardId(null)}
+        <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-sm">Loading dashboard...</div>}>
+          <div className="min-h-screen bg-slate-950 font-sans">
+            <CustomerDashboard
+              onLogout={handleLogout}
             />
-          )}
-        </div>
+
+            {/* Render Customer Approval Modal if opened */}
+            {activeCardForCustomerPortal && (
+              <CustomerApprovalPortalModal
+                card={activeCardForCustomerPortal}
+                onClose={() => setCustomerPortalCardId(null)}
+              />
+            )}
+          </div>
+        </Suspense>
       </PullToRefresh>
     );
   }
@@ -673,6 +675,7 @@ export default function App() {
 
       {/* Main Viewport Content */}
       <main className="grow max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-24 md:pb-8">
+        <Suspense fallback={<div className="py-16 text-center text-slate-500 dark:text-slate-400 text-sm">Loading view...</div>}>
         
         {normalizedTab === 'dashboard' && (
           <DashboardOverview
@@ -826,6 +829,7 @@ export default function App() {
           />
         )}
 
+        </Suspense>
       </main>
 
       {/* Floating AI Co-Pilot Quick Launcher (when not already on AI Agent tab) */}
@@ -881,6 +885,7 @@ export default function App() {
       />
 
       {/* MODALS */}
+      <Suspense fallback={null}>
 
       {/* Create New Job Card Modal */}
       <CreateJobCardModal
@@ -971,6 +976,8 @@ export default function App() {
         isOpen={isAppVersionModalOpen}
         onClose={() => setIsAppVersionModalOpen(false)}
       />
+
+      </Suspense>
 
       <OfflineIndicator />
 
