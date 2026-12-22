@@ -117,7 +117,9 @@ export const UnifiedLoginModal: React.FC<UnifiedLoginModalProps> = ({
 
       if (activeTab === 'STAFF') {
         setSyncStatus('Connecting to secure authentication gateway...');
-        // Step 1: Try central server authentication endpoint first
+        let lastAuthError: string | undefined;
+
+        // Step 1: Try central server authentication endpoint first (when self-hosted backend is available)
         try {
           const centralRes = await fetch(getApiUrl('/api/central/auth/login'), {
             method: 'POST',
@@ -140,15 +142,21 @@ export const UnifiedLoginModal: React.FC<UnifiedLoginModalProps> = ({
             const supaRes = await authenticateViaSupabase(cleanId, cleanPass);
             if (supaRes.success && supaRes.user) {
               result = { success: true, user: supaRes.user };
+            } else if (supaRes.error) {
+              lastAuthError = supaRes.error;
             }
-          } catch (supaErr) {
+          } catch (supaErr: any) {
+            lastAuthError = supaErr?.message || lastAuthError;
             console.warn('[LOGIN_FLOW] Supabase auth exception:', supaErr);
           }
         }
 
         // Step 3: Fallback to local user store
         if (!result.success) {
-          result = authenticateUser(cleanId, cleanPass, { isCustomerLogin: false });
+          const localRes = authenticateUser(cleanId, cleanPass, { isCustomerLogin: false });
+          result = localRes.success
+            ? localRes
+            : { success: false, error: lastAuthError || localRes.error };
         }
       } else {
         // Customer login

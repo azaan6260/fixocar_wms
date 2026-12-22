@@ -43,6 +43,7 @@ const localStorage = localStorageSafe;
 
 const STORAGE_KEY_URL = 'autocraft_supabase_url';
 const STORAGE_KEY_ANON = 'autocraft_supabase_anon_key';
+const STORAGE_KEY_MANUAL_OVERRIDE = 'autocraft_supabase_manual_override';
 
 // Clean up any legacy service_role key previously stored in browser localStorage
 if (typeof window !== 'undefined') {
@@ -55,11 +56,17 @@ if (typeof window !== 'undefined') {
 
 export function getStoredSupabaseConfig() {
   const metaEnv = (import.meta as any).env || {};
-  const envUrl = metaEnv.VITE_SUPABASE_URL || '';
-  const envAnon = metaEnv.VITE_SUPABASE_ANON_KEY || metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY || '';
+  const envUrl = (metaEnv.VITE_SUPABASE_URL || '').trim();
+  const envAnon = (metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY || metaEnv.VITE_SUPABASE_ANON_KEY || '').trim();
 
-  const savedUrl = (localStorage.getItem(STORAGE_KEY_URL) || envUrl || '').trim();
-  const savedAnon = (localStorage.getItem(STORAGE_KEY_ANON) || envAnon || '').trim();
+  const hasManualOverride =
+    typeof window !== 'undefined' && localStorage.getItem(STORAGE_KEY_MANUAL_OVERRIDE) === 'true';
+  const localUrl = typeof window !== 'undefined' ? (localStorage.getItem(STORAGE_KEY_URL) || '').trim() : '';
+  const localAnon = typeof window !== 'undefined' ? (localStorage.getItem(STORAGE_KEY_ANON) || '').trim() : '';
+
+  // Prefer build-time env vars (e.g. Vercel) so stale/revoked localStorage keys don't break login
+  const savedUrl = (hasManualOverride && localUrl ? localUrl : envUrl || localUrl).trim();
+  const savedAnon = (hasManualOverride && localAnon ? localAnon : envAnon || localAnon).trim();
 
   return {
     supabaseUrl: savedUrl,
@@ -182,6 +189,7 @@ export async function saveSupabaseConfig(url: string, anonKey: string, _serviceK
 
   localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
   localStorage.setItem(STORAGE_KEY_ANON, cleanAnon);
+  localStorage.setItem(STORAGE_KEY_MANUAL_OVERRIDE, 'true');
   localStorage.removeItem('autocraft_supabase_service_role_key');
   supabaseInstance = null; // reset instance so next get creates fresh client
 
@@ -207,6 +215,7 @@ export async function saveSupabaseConfig(url: string, anonKey: string, _serviceK
 export function clearSupabaseConfig() {
   localStorage.removeItem(STORAGE_KEY_URL);
   localStorage.removeItem(STORAGE_KEY_ANON);
+  localStorage.removeItem(STORAGE_KEY_MANUAL_OVERRIDE);
   localStorage.removeItem('autocraft_supabase_service_role_key');
   supabaseInstance = null;
 }
@@ -395,14 +404,23 @@ export async function authenticateViaSupabase(
 
   // Direct Supabase Auth sign-in fallback (strictly via Supabase Auth, never plaintext employees scan)
   const client = getSupabaseClient();
-  if (client) {
-    try {
-      const formattedEmail = identifier.includes('@')
-        ? identifier.trim().toLowerCase()
-        : `${identifier.trim().toLowerCase()}@workshop.fixocar.com`;
+  if (!client) {
+    return {
+      success: false,
+      error: 'Database not configured. Add VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY in Vercel and redeploy.'
+    };
+  }
 
+  try {
+    const cleanId = identifier.trim().toLowerCase();
+    const candidateEmails = cleanId.includes('@')
+      ? [cleanId]
+      : [`${cleanId}@fixocar.com`, `${cleanId}@workshop.fixocar.com`];
+
+    let lastError: string | undefined;
+    for (const candidateEmail of candidateEmails) {
       const { data: authData, error: authErr } = await client.auth.signInWithPassword({
-        email: formattedEmail,
+        email: candidateEmail,
         password
       });
 
@@ -410,12 +428,16 @@ export async function authenticateViaSupabase(
         const appMeta = authData.user.app_metadata || {};
         const userMeta = authData.user.user_metadata || {};
         const verifiedUser: AuthUser = {
-          id: authData.user.id,
-          name: userMeta.name || identifier,
-          loginId: userMeta.login_id || identifier,
-          email: authData.user.email || formattedEmail,
+          id: appMeta.employee_id || authData.user.id,
+          name: userMeta.name || candidateEmail.split('@')[0],
+          loginId: userMeta.login_id || authData.user.email || candidateEmail,
+          email: authData.user.email || candidateEmail,
           // Authorization role must come from trusted app_metadata, never user-editable user_metadata
           role: appMeta.role || 'MECHANIC',
+          workshopId: appMeta.workshop_id || undefined,
+          workshopName: appMeta.workshop_name || undefined,
+          cityId: appMeta.city_id || undefined,
+          cityName: appMeta.city_name || undefined,
           userType: 'EMPLOYEE'
         };
         return {
@@ -423,12 +445,27 @@ export async function authenticateViaSupabase(
           user: verifiedUser
         };
       }
-    } catch (clientAuthErr: any) {
-      console.warn('[AUTH_TRACE] Client direct Supabase Auth exception:', clientAuthErr);
-    }
-  }
 
-  return { success: false, error: 'Invalid login ID or password. Please verify credentials.' };
+      if (authErr?.message) {
+        lastError = authErr.message;
+        // Stop early on non-credential errors (e.g. invalid API key, network/quota)
+        if (!authErr.message.toLowerCase().includes('invalid login credentials')) {
+          break;
+        }
+      }
+    }
+
+    return {
+      success: false,
+      error: lastError || 'Invalid login ID or password. Please verify credentials.'
+    };
+  } catch (clientAuthErr: any) {
+    console.warn('[AUTH_TRACE] Client direct Supabase Auth exception:', clientAuthErr);
+    return {
+      success: false,
+      error: clientAuthErr?.message || 'Unable to reach Supabase authentication service.'
+    };
+  }
 }
 
 /**
