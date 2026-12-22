@@ -102,8 +102,8 @@ export function Interactive3DVehicleInspectionModel({
     };
   }, [inspections, localInspections]);
 
-  // Open / Close Hinged Parts State
-  const [doorsOpen, setDoorsOpen] = useState(true);
+  // Open / Close Hinged Parts State (start closed for clean overview)
+  const [doorsOpen, setDoorsOpen] = useState(false);
   const [localBonnetOpen, setLocalBonnetOpen] = useState(false);
   const [localDickyOpen, setLocalDickyOpen] = useState(false);
 

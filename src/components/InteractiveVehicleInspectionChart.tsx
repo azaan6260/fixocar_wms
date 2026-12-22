@@ -21,7 +21,12 @@ import { speakTechnicianPrompt, stopTechnicianSpeech } from '../lib/technicianVo
 import { StandardJob, PaintScope } from '../types';
 import { getStandardJobs, getVehiclePanels } from '../lib/storage';
 import { mapPanelToStandardJob, getPanelEnvironmentRates, isPartialPaintAllowedForPanel, formatPaintTaskTitle } from '../lib/panelMappingHelper';
-import { Interactive3DVehicleInspectionModel } from './Interactive3DVehicleInspectionModel';
+import { CarBlueprint2D } from './CarBlueprint2D';
+const Interactive3DVehicleInspectionModel = React.lazy(() =>
+  import('./Interactive3DVehicleInspectionModel').then((m) => ({
+    default: m.Interactive3DVehicleInspectionModel,
+  }))
+);
 
 export type DamageSeverity = 'SCRATCH' | 'MINOR_DENT' | 'DEEP_DENT' | 'TEAR_CRACK' | 'REPLACE_REQ';
 export type RepairAction = 'PAINT_ONLY' | 'DENT_AND_PAINT' | 'DENT_ONLY' | 'REPLACEMENT';
@@ -487,6 +492,7 @@ export function InteractiveVehicleInspectionChart({
   const [activeHoveredPanel, setActiveHoveredPanel] = useState<PanelDefinition | null>(null);
   const [selectedPanelForDetail, setSelectedPanelForDetail] = useState<PanelDefinition | null>(null);
   const [viewAngle, setViewAngle] = useState<'TOP' | 'SIDE_LHS' | 'SIDE_RHS'>('TOP');
+  const [diagramMode, setDiagramMode] = useState<'2D' | '3D'>('2D');
   const [speakingPanelId, setSpeakingPanelId] = useState<string | null>(null);
 
   const effectivePanels = useMemo(() => {
@@ -681,113 +687,177 @@ export function InteractiveVehicleInspectionChart({
       }, 0);
   }, [selectedPanelIds, effectiveInspections, effectiveStandardJobs, isCars24, dickyOpen, effectivePanels]);
 
+  const handleBlueprintPanelClick = (panel: PanelDefinition) => {
+    setSelectedPanelForDetail(panel);
+    if (mode === 'VIEW') return;
+    const currentlySelected = isPanelActive(panel.id);
+    const nextSelected = !currentlySelected;
+    const isInsideOnly = panel.id.startsWith('pillar_') || panel.id === 'boot_floor';
+    const current = effectiveInspections[panel.id] || {
+      panelId: panel.id,
+      nameEn: panel.nameEn,
+      nameHi: panel.nameHi,
+      category: 'EXTERIOR_BODY' as const,
+      paintScope: (isInsideOnly ? 'INSIDE_JAMB' : 'FULL_OUTER') as PaintScope,
+    };
+    const updatedObj: PanelInspectionItem = {
+      ...current,
+      selected: nextSelected,
+      paintScope: current.paintScope || (isInsideOnly ? 'INSIDE_JAMB' : 'FULL_OUTER'),
+    };
+    const updatedMap = { ...effectiveInspections, [panel.id]: updatedObj };
+    setLocalInspections(prev => ({ ...prev, [panel.id]: updatedObj }));
+    if (onInspectionChange) {
+      onInspectionChange(updatedMap);
+    } else if (onPanelToggle) {
+      onPanelToggle(panel.id, panel.standardJobId, nextSelected ? updatedObj.paintScope : undefined);
+    }
+  };
+
+  const renderModeToggle = (
+    <div className="inline-flex items-center p-0.5 rounded-lg bg-slate-200/80 dark:bg-slate-800 text-[11px] font-bold">
+      <button
+        type="button"
+        onClick={() => setDiagramMode('2D')}
+        className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+          diagramMode === '2D'
+            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+            : 'text-slate-600 dark:text-slate-400'
+        }`}
+      >
+        2D Blueprint
+      </button>
+      <button
+        type="button"
+        onClick={() => setDiagramMode('3D')}
+        className={`px-2.5 py-1 rounded-md cursor-pointer transition-colors ${
+          diagramMode === '3D'
+            ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+            : 'text-slate-600 dark:text-slate-400'
+        }`}
+      >
+        3D / AR View
+      </button>
+    </div>
+  );
+
+  const render3DModel = (isCompactView: boolean) => (
+    <React.Suspense
+      fallback={
+        <div className="h-64 rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-900/50 flex items-center justify-center text-xs font-semibold text-slate-400">
+          Loading 3D / AR vehicle model...
+        </div>
+      }
+    >
+      <Interactive3DVehicleInspectionModel
+        mode={mode}
+        isCars24={isCars24}
+        selectedPanelIds={selectedPanelIds}
+        inspections={effectiveInspections}
+        onInspectionChange={(updated) => {
+          setLocalInspections(updated);
+          if (onInspectionChange) onInspectionChange(updated);
+        }}
+        onPanelToggle={(panelId, jobId, scope) => {
+          const found = effectivePanels.find(p => p.id === panelId);
+          if (found) setSelectedPanelForDetail(found);
+          if (!onInspectionChange && onPanelToggle) onPanelToggle(panelId, jobId, scope);
+        }}
+        availableStandardJobs={availableStandardJobs}
+        compact={isCompactView}
+        bonnetOpen={bonnetOpen}
+        setBonnetOpen={setBonnetOpen}
+        dickyOpen={dickyOpen}
+        setDickyOpen={setDickyOpen}
+      />
+    </React.Suspense>
+  );
+
   if (compact) {
     return (
-      <div className="w-full">
-        <Interactive3DVehicleInspectionModel
-          mode={mode}
-          isCars24={isCars24}
-          selectedPanelIds={selectedPanelIds}
-          inspections={effectiveInspections}
-          onInspectionChange={(updated) => {
-            setLocalInspections(updated);
-            if (onInspectionChange) {
-              onInspectionChange(updated);
-            }
-          }}
-          onPanelToggle={(panelId, jobId, scope) => {
-            const found = effectivePanels.find(p => p.id === panelId);
-            if (found) {
-              setSelectedPanelForDetail(found);
-            }
-            if (!onInspectionChange && onPanelToggle) {
-              onPanelToggle(panelId, jobId, scope);
-            }
-          }}
-          availableStandardJobs={availableStandardJobs}
-          compact={true}
-          bonnetOpen={bonnetOpen}
-          setBonnetOpen={setBonnetOpen}
-          dickyOpen={dickyOpen}
-          setDickyOpen={setDickyOpen}
-        />
+      <div className="w-full space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+            Tap any panel to toggle selection
+          </span>
+          {renderModeToggle}
+        </div>
+        {diagramMode === '2D' ? (
+          <CarBlueprint2D
+            panels={effectivePanels}
+            selectedPanelIds={selectedPanelIds}
+            inspections={effectiveInspections}
+            activePanelId={selectedPanelForDetail?.id}
+            onSelectPanel={handleBlueprintPanelClick}
+            compact={true}
+            isCars24={isCars24}
+          />
+        ) : (
+          render3DModel(true)
+        )}
       </div>
     );
   }
 
   return (
-    <div className="bg-slate-900 text-white rounded-3xl border border-slate-800 overflow-hidden shadow-2xl flex flex-col">
+    <div className="fc-card overflow-hidden flex flex-col">
       
-      {/* Header bar with visual instructions */}
-      <div className="p-4 sm:p-5 bg-slate-950/80 border-b border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shrink-0">
+      {/* Header bar */}
+      <div className="p-4 sm:p-5 bg-slate-50 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-400 flex items-center justify-center font-black">
+          <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
             <Hammer className="w-5 h-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-extrabold text-sm sm:text-base text-white flex items-center gap-1.5">
-                <span>🚗 कार बॉडी पैनल चार्ट</span>
-                <span className="text-xs text-slate-400 font-medium">(Visual Body Inspection)</span>
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="font-bold text-sm sm:text-base text-slate-900 dark:text-white">
+                Body Panel Inspection & Allotment
               </h3>
               {isCars24 && (
-                <span className="px-2 py-0.5 rounded-full bg-orange-500/20 text-orange-400 border border-orange-500/40 text-[10px] font-black uppercase">
-                  Cars24 Fixed Rates
+                <span className="px-2 py-0.5 rounded-full bg-orange-500/15 text-orange-700 dark:text-orange-300 text-[10px] font-bold">
+                  Cars24 Rates
                 </span>
               )}
             </div>
-            <p className="text-xs text-amber-300/90 mt-0.5">
-              👇 <strong>गाड़ी के चित्र पर सीधा टच करें</strong> (डेंटर और पेंटर भाई बिना नाम पढ़े स्केच देखकर काम चुन सकते हैं)
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+              Tap panels directly to select jobs, check owner initials, and set rates (incl. GST).
             </p>
           </div>
         </div>
 
-        {/* Status Info Badges */}
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
-          <div className="px-3 py-1.5 rounded-xl bg-slate-800 border border-slate-700 text-xs">
-            <span className="text-slate-400 font-medium mr-1.5">चुने हुए पैनल:</span>
-            <strong className="text-amber-400 font-mono text-sm">{selectedCount} Panels</strong>
+        {/* Toggle + Status Badges */}
+        <div className="flex items-center gap-2 flex-wrap w-full sm:w-auto justify-end">
+          {renderModeToggle}
+          <div className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs">
+            <strong className="font-mono text-slate-900 dark:text-white">{selectedCount}</strong>
+            <span className="text-slate-500 ml-1">panels</span>
           </div>
-          <div className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs">
-            <span className="text-emerald-400 font-medium mr-1.5">अनुमानित लागत:</span>
-            <strong className="text-emerald-400 font-mono text-sm">₹{estimatedTotalCost.toLocaleString('en-IN')}</strong>
+          <div className="px-2.5 py-1 rounded-lg bg-emerald-500/10 border border-emerald-500/25 text-xs">
+            <strong className="text-emerald-700 dark:text-emerald-400 font-mono">₹{estimatedTotalCost.toLocaleString('en-IN')}</strong>
+            <span className="text-[10px] text-emerald-700/80 dark:text-emerald-400/80 ml-1">incl. GST</span>
           </div>
         </div>
       </div>
 
-      {/* Main Interactive 3D Work Area */}
-      <div className="p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+      {/* Main Interactive Work Area */}
+      <div className="p-4 sm:p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         
-        {/* Left Column: Premium 3D Interactive Model */}
-        <div className="lg:col-span-7 rounded-3xl overflow-hidden border border-slate-800 bg-slate-950/60 p-1">
-          <Interactive3DVehicleInspectionModel
-            mode={mode}
-            isCars24={isCars24}
-            selectedPanelIds={selectedPanelIds}
-            inspections={effectiveInspections}
-            onInspectionChange={(updated) => {
-              setLocalInspections(updated);
-              if (onInspectionChange) {
-                onInspectionChange(updated);
-              }
-            }}
-            onPanelToggle={(panelId, jobId, scope) => {
-              // Sync selected panel details on 3D click so the right edit sidebar updates
-              const found = effectivePanels.find(p => p.id === panelId);
-              if (found) {
-                setSelectedPanelForDetail(found);
-              }
-              if (!onInspectionChange && onPanelToggle) {
-                onPanelToggle(panelId, jobId, scope);
-              }
-            }}
-            availableStandardJobs={availableStandardJobs}
-            compact={compact}
-            bonnetOpen={bonnetOpen}
-            setBonnetOpen={setBonnetOpen}
-            dickyOpen={dickyOpen}
-            setDickyOpen={setDickyOpen}
-          />
+        {/* Left Column: 2D Blueprint Default or Optional 3D/AR */}
+        <div className="lg:col-span-7">
+          {diagramMode === '2D' ? (
+            <CarBlueprint2D
+              panels={effectivePanels}
+              selectedPanelIds={selectedPanelIds}
+              inspections={effectiveInspections}
+              activePanelId={selectedPanelForDetail?.id}
+              onSelectPanel={handleBlueprintPanelClick}
+              isCars24={isCars24}
+            />
+          ) : (
+            <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-950 p-1">
+              {render3DModel(false)}
+            </div>
+          )}
         </div>
 
         {/* Right Detail Panel & Interactive Quick Actions */}

@@ -38,6 +38,7 @@ import { InteractiveVehicleInspectionChart, VEHICLE_PANELS } from './Interactive
 import { AddCustomJobModal } from './AddCustomJobModal';
 import { QuickCustomTaskBar } from './QuickCustomTaskBar';
 import { WORKFLOW_STAGES, getWorkflowStageIndex } from '../lib/workflow';
+import { getWorkshopWhatsAppUrl } from '../lib/whatsappTemplates';
 import { mapPanelToStandardJob, getPanelEnvironmentRates, matchTaskToPanelDef, formatPaintTaskTitle } from '../lib/panelMappingHelper';
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { triggerSuccessHaptic } from '../lib/mobileBridge';
@@ -858,7 +859,7 @@ export function JobCardDetailView({
                 <div>
                   <span className="text-slate-400 font-medium">Customer:</span>
                   <p className="font-bold text-white">{card.customer.name}</p>
-                  <div className="flex items-center gap-2 mt-0.5">
+                  <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                     <p className="text-[11px] text-slate-400">{card.customer.phone}</p>
                     <a
                       href={`tel:${card.customer.phone}`}
@@ -867,6 +868,28 @@ export function JobCardDetailView({
                       <Phone className="w-3 h-3" />
                       Call
                     </a>
+                    {!card.isCars24 && (
+                      <>
+                        <a
+                          href={getWorkshopWhatsAppUrl(card, 'ESTIMATE', { totalInclGst: grandTotal })}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/20 text-[10px] font-bold"
+                          title="Send GST-inclusive estimate on WhatsApp"
+                        >
+                          WA Estimate
+                        </a>
+                        <a
+                          href={getWorkshopWhatsAppUrl(card, 'READY_PICKUP', { totalInclGst: grandTotal, amountPaid: card.advancePaid || 0 })}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-400 hover:bg-amber-500/20 text-[10px] font-bold"
+                          title="Send Ready-for-Pickup message on WhatsApp"
+                        >
+                          WA Ready
+                        </a>
+                      </>
+                    )}
                   </div>
                 </div>
 

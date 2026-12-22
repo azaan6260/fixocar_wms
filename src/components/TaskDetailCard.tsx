@@ -495,6 +495,41 @@ export function TaskDetailCard({
         </div>
       </div>
 
+      {/* Inline Work Proof Thumbnails directly attached to this work item */}
+      {task.proofMedia && task.proofMedia.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+          {task.proofMedia.slice(0, 6).map((media) => (
+            <button
+              key={media.id}
+              type="button"
+              onClick={() => setShowProofModal(true)}
+              className="relative w-14 h-14 rounded-lg overflow-hidden border border-slate-200 dark:border-slate-700 bg-slate-900 shrink-0 cursor-pointer hover:opacity-90"
+              title={`${media.title || 'Work proof'} — click to view/add`}
+            >
+              {media.mediaType === 'video' ? (
+                <video src={media.url} className="w-full h-full object-cover" muted playsInline />
+              ) : (
+                <img src={media.url} alt={media.title || 'Work proof'} className="w-full h-full object-cover" loading="lazy" />
+              )}
+              {media.mediaType === 'video' && (
+                <span className="absolute bottom-0.5 right-0.5 px-1 rounded bg-black/75 text-[8px] font-bold text-white">
+                  VID
+                </span>
+              )}
+            </button>
+          ))}
+          {task.proofMedia.length > 6 && (
+            <button
+              type="button"
+              onClick={() => setShowProofModal(true)}
+              className="w-14 h-14 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-[11px] font-bold text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer"
+            >
+              +{task.proofMedia.length - 6}
+            </button>
+          )}
+        </div>
+      )}
+
       {/* ADDITIONAL WORK / CUSTOMER APPROVAL INLINE ACTION BANNER */}
       {(task.isAdditionalWork || task.requiresCustomerApproval || task.status === 'ON_HOLD') && (
         <div
