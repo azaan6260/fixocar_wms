@@ -1,6 +1,8 @@
 import { JobAttachment, JobAttachmentUploader, JobCard, ProofMediaCategory } from '../types';
 import { addAttachmentToJobCard, deleteAttachmentFromJobCard } from './storage';
 import { getSupabaseClient } from './supabaseClient';
+import { compressImageToBlob, blobToDataUrl } from './imageCompressor';
+import { fetchCentralApi } from './mobileBridge';
 
 export const JOB_ATTACHMENTS_BUCKET = 'job-attachments';
 export const PROOF_OF_WORK_BUCKET = 'proof-of-work';
@@ -8,8 +10,9 @@ export const PROOF_OF_WORK_BUCKET = 'proof-of-work';
 export interface ImageCompressionOptions {
   maxWidth?: number;
   maxHeight?: number;
-  quality?: number; // 0.1 to 1.0, default 0.82
+  quality?: number; // 0.1 to 1.0, default 0.78
   mimeType?: 'image/jpeg' | 'image/webp' | 'image/png';
+  includeDataUrl?: boolean;
 }
 
 export interface CompressedImageResult {
@@ -24,7 +27,7 @@ export interface CompressedImageResult {
 
 export interface VideoCompressionOptions {
   maxDurationSeconds?: number;
-  targetBitrate?: number; // bits per second, default 1,000,000 (1 Mbps)
+  targetBitrate?: number; // bits per second, default 850,000 (~0.85 Mbps 720p)
   targetWidth?: number;
   targetHeight?: number;
 }
@@ -62,142 +65,164 @@ export const SUPABASE_STORAGE_FREE_TIER_INFO = {
   egressBandwidthMonthly: '2 GB',
   maxUploadFileSize: '50 MB',
   uncompressedCapacityEstimate: '~150 - 250 high-res camera photos (at 4-6 MB each)',
-  compressedCapacityEstimate: '~3,500 - 6,000 compressed photos (at 180-280 KB each with our 1600px 82% quality engine)',
-  videoCapacityEstimate: '~250 - 400 15-second inspection video clips (at 1-2 MB each with 1Mbps encoding)',
+  compressedCapacityEstimate: '~8,000 - 14,000 compressed WebP photos (at 65-120 KB each)',
+  videoCapacityEstimate: '~300 - 500 15-second inspection clips (at 0.85 Mbps encoding)',
   alternativesComparison: [
     {
       name: 'Supabase Storage (Current)',
       freeLimit: '1 GB Storage, 2 GB Bandwidth',
       pros: 'Direct integration with FixoCar Auth, RLS, instant Public CDN URLs, already configured in your workspace.',
-      cons: '1 GB is modest if uploading uncompressed 8MB raw photos (our client compression solves this 100%).',
-      recommendation: 'Optimal and best choice right now. With our client-side compression, 1 GB easily holds 4,000+ vehicle photos for zero cost.'
-    },
-    {
-      name: 'Firebase Storage (Google Cloud)',
-      freeLimit: '5 GB Storage, 1 GB/day download bandwidth',
-      pros: 'Higher free quota (5 GB), excellent global Google CDN, very reliable.',
-      cons: 'Requires Firebase project credentials & GCP setup; bandwidth egress is capped at 1GB/day on free Spark plan.',
-      recommendation: 'Great secondary backup if your workshop reaches 1 GB in Supabase.'
+      cons: '1 GB is modest if uploading uncompressed 8MB raw photos (WebP compression keeps photos ~80 KB).',
+      recommendation: 'Optimal choice right now. With WebP compression and Storage-only check-in photos, egress stays minimal.'
     },
     {
       name: 'Cloudinary',
       freeLimit: '25 Credits/month (~25 GB storage or bandwidth)',
-      pros: 'Generous free tier (25 GB), automatic on-the-fly thumbnail generation and video transcoding.',
+      pros: 'Generous free tier, automatic on-the-fly thumbnail generation and video transcoding.',
       cons: 'Requires separate API keys, third-party vendor dependency.',
-      recommendation: 'Ideal if advanced video streaming or on-the-fly transformations are needed.'
-    },
-    {
-      name: 'AWS S3',
-      freeLimit: '5 GB free for 12 months only',
-      pros: 'Industry standard, unlimited scalability, ultra-cheap paid tier (~$0.023/GB/month).',
-      cons: 'Free tier expires after 1 year; complex IAM policy setup required.',
-      recommendation: 'Good for enterprise multi-workshop chains once budget is allocated.'
+      recommendation: 'Ideal if heavy video streaming or on-the-fly transformations are needed.'
     }
   ]
 };
 
 /**
- * Compress an image file/blob using HTML5 Canvas
- * Reduces standard 4MB-8MB mobile camera photos down to 150KB-300KB
- * while retaining high-definition sharpness for scratches, paint finishes, and license plates.
+ * Compress an image file/blob using createImageBitmap + WebP encoding (with JPEG fallback).
+ * Avoids keeping a duplicate base64 dataUrl in memory unless includeDataUrl is explicitly true.
  */
 export async function compressImage(
   file: File | Blob,
   options: ImageCompressionOptions = {}
 ): Promise<CompressedImageResult> {
-  const {
-    maxWidth = 1600,
-    maxHeight = 1600,
-    quality = 0.82,
-    mimeType = 'image/jpeg'
-  } = options;
-
-  const originalSize = file.size;
-
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Failed to load image for compression'));
-      img.onload = () => {
-        let { width, height } = img;
-
-        // Calculate aspect ratio preserving bounds
-        if (width > maxWidth || height > maxHeight) {
-          const ratio = Math.min(maxWidth / width, maxHeight / height);
-          width = Math.round(width * ratio);
-          height = Math.round(height * ratio);
-        }
-
-        const canvas = document.createElement('canvas');
-        canvas.width = width;
-        canvas.height = height;
-
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          // Fallback if canvas 2D is unavailable
-          const dataUrl = reader.result as string;
-          return resolve({
-            blob: file,
-            originalSize,
-            compressedSize: originalSize,
-            compressionRatio: 0,
-            width: img.width,
-            height: img.height,
-            dataUrl
-          });
-        }
-
-        // Apply high-quality bicubic smoothing
-        ctx.imageSmoothingEnabled = true;
-        ctx.imageSmoothingQuality = 'high';
-        ctx.drawImage(img, 0, 0, width, height);
-
-        canvas.toBlob(
-          (blob) => {
-            if (!blob) {
-              return reject(new Error('Canvas compression returned empty blob'));
-            }
-
-            // If compressed size is somehow larger than original (e.g. tiny logo), keep original
-            const effectiveBlob = blob.size < originalSize ? blob : file;
-            const compressedSize = effectiveBlob.size;
-            const compressionRatio = Math.max(0, Math.round(((originalSize - compressedSize) / originalSize) * 100));
-
-            const dataUrl = canvas.toDataURL(mimeType, quality);
-
-            resolve({
-              blob: effectiveBlob,
-              originalSize,
-              compressedSize,
-              compressionRatio,
-              width,
-              height,
-              dataUrl
-            });
-          },
-          mimeType,
-          quality
-        );
-      };
-
-      img.src = reader.result as string;
-    };
-
-    reader.readAsDataURL(file);
+  const res = await compressImageToBlob(file, {
+    maxWidth: options.maxWidth ?? 1280,
+    maxHeight: options.maxHeight ?? 1280,
+    quality: options.quality ?? 0.78,
+    mimeType: options.mimeType
   });
+
+  const dataUrl = options.includeDataUrl ? await blobToDataUrl(res.blob) : '';
+  return {
+    blob: res.blob,
+    originalSize: res.originalSize,
+    compressedSize: res.compressedSize,
+    compressionRatio: res.compressionRatio,
+    width: res.width,
+    height: res.height,
+    dataUrl
+  };
+}
+
+/**
+ * Compress and upload a Gate Check-In / Check-Out photo directly to Supabase Storage
+ * (`job-attachments/checkin-photos/`), falling back to a small WebP data URL only if completely offline.
+ */
+export async function uploadCheckInPhoto(
+  file: File | Blob,
+  registrationNumber: string,
+  kind: 'checkin' | 'checkout' = 'checkin'
+): Promise<{
+  url: string;
+  compressedSize: number;
+  originalSize: number;
+  compressionRatio: number;
+  uploadedToStorage: boolean;
+  mimeType: string;
+}> {
+  const compressed = await compressImageToBlob(file, {
+    maxWidth: 1024,
+    maxHeight: 1024,
+    quality: 0.76
+  });
+
+  const ext = compressed.mimeType.includes('webp') ? 'webp' : 'jpg';
+  const safeReg = (registrationNumber || 'vehicle').replace(/[^a-zA-Z0-9]/g, '').toUpperCase() || 'VEHICLE';
+  const storagePath = `checkin-photos/${safeReg}_${kind}_${Date.now()}.${ext}`;
+
+  const supabase = getSupabaseClient();
+  if (supabase && supabase.storage) {
+    try {
+      const { error } = await supabase.storage
+        .from(JOB_ATTACHMENTS_BUCKET)
+        .upload(storagePath, compressed.blob, {
+          contentType: compressed.mimeType,
+          cacheControl: '31536000',
+          upsert: true
+        });
+      if (!error) {
+        const { data: pubData } = supabase.storage.from(JOB_ATTACHMENTS_BUCKET).getPublicUrl(storagePath);
+        if (pubData?.publicUrl) {
+          return {
+            url: pubData.publicUrl,
+            compressedSize: compressed.compressedSize,
+            originalSize: compressed.originalSize,
+            compressionRatio: compressed.compressionRatio,
+            uploadedToStorage: true,
+            mimeType: compressed.mimeType
+          };
+        }
+      }
+    } catch (err) {
+      console.warn('[uploadCheckInPhoto] Direct Storage upload failed, trying server API:', err);
+    }
+  }
+
+  // Fallback via backend upload API (works when browser isn't signed into Supabase Auth yet)
+  try {
+    const fileBase64 = await blobToDataUrl(compressed.blob);
+    const res = await fetchCentralApi('/api/supabase/storage/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        bucket: JOB_ATTACHMENTS_BUCKET,
+        jobCardId: `GATE-${safeReg}`,
+        fileName: `${safeReg}_${kind}_${Date.now()}.${ext}`,
+        contentType: compressed.mimeType,
+        fileBase64,
+        category: kind === 'checkin' ? 'BEFORE_REPAIR' : 'GATE_EXIT',
+        mediaType: 'image',
+        originalSize: compressed.originalSize,
+        compressedSize: compressed.compressedSize,
+        compressionRatio: compressed.compressionRatio
+      })
+    });
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data?.success && (data.url || data.mediaItem?.url)) {
+        return {
+          url: data.url || data.mediaItem.url,
+          compressedSize: compressed.compressedSize,
+          originalSize: compressed.originalSize,
+          compressionRatio: compressed.compressionRatio,
+          uploadedToStorage: true,
+          mimeType: compressed.mimeType
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('[uploadCheckInPhoto] Server upload fallback unavailable, keeping compact local WebP:', err);
+  }
+
+  // Last-resort offline fallback: compact WebP data URL (~50-80 KB instead of 400-800 KB)
+  const fallbackUrl = await blobToDataUrl(compressed.blob);
+  return {
+    url: fallbackUrl,
+    compressedSize: compressed.compressedSize,
+    originalSize: compressed.originalSize,
+    compressionRatio: compressed.compressionRatio,
+    uploadedToStorage: false,
+    mimeType: compressed.mimeType
+  };
 }
 
 /**
  * Configure MediaRecorder with optimal lightweight bitrate for camera video captures
- * (1 Mbps 720p encoding = ~1.2 MB per 10 seconds, compared to 15 MB uncompressed)
+ * (0.85 Mbps 720p encoding = ~1.0 MB per 10 seconds, compared to 15 MB uncompressed)
  */
 export function createOptimizedMediaRecorder(
   stream: MediaStream,
   options: VideoCompressionOptions = {}
 ): MediaRecorder {
-  const targetBitrate = options.targetBitrate || 1000000; // 1 Mbps
+  const targetBitrate = options.targetBitrate || 850000; // 850 kbps
 
   // Select best supported lightweight video codec
   const supportedMimeTypes = [
@@ -246,29 +271,30 @@ export async function compressVideo(
   }
 
   // For uploaded video files in browser, attempt MediaStream canvas recording compression if supported
-  try {
-    const videoUrl = URL.createObjectURL(file);
-    const video = document.createElement('video');
-    video.src = videoUrl;
-    video.muted = true;
-    video.playsInline = true;
+  const videoUrl = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.src = videoUrl;
+  video.muted = true;
+  video.playsInline = true;
+  let canvas: HTMLCanvasElement | null = null;
+  let stream: MediaStream | null = null;
 
+  try {
     await new Promise<void>((res, rej) => {
       video.onloadedmetadata = () => res();
       video.onerror = () => rej(new Error('Video metadata loading failed'));
       setTimeout(() => rej(new Error('Video load timeout')), 4000);
     });
 
-    const targetWidth = Math.min(1280, video.videoWidth || 1280);
-    const targetHeight = Math.round(targetWidth * ((video.videoHeight || 720) / (video.videoWidth || 1280)));
+    const targetWidth = Math.min(options.targetWidth || 1280, video.videoWidth || 1280);
+    const targetHeight = Math.max(1, Math.round(targetWidth * ((video.videoHeight || 720) / (video.videoWidth || 1280))));
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = targetWidth;
     canvas.height = targetHeight;
     const ctx = canvas.getContext('2d');
 
     if (!ctx || typeof (canvas as any).captureStream !== 'function') {
-      URL.revokeObjectURL(videoUrl);
       return {
         blob: file,
         originalSize,
@@ -277,7 +303,7 @@ export async function compressVideo(
       };
     }
 
-    const stream = (canvas as any).captureStream(24);
+    stream = (canvas as any).captureStream(24) as MediaStream;
     const recorder = createOptimizedMediaRecorder(stream, options);
     const chunks: Blob[] = [];
 
@@ -293,10 +319,11 @@ export async function compressVideo(
     });
 
     recorder.start(100);
-    video.play();
+    await video.play();
 
+    const maxDuration = options.maxDurationSeconds || 30;
     const drawFrame = () => {
-      if (!video.paused && !video.ended) {
+      if (!video.paused && !video.ended && video.currentTime <= maxDuration) {
         ctx.drawImage(video, 0, 0, targetWidth, targetHeight);
         requestAnimationFrame(drawFrame);
       }
@@ -305,8 +332,7 @@ export async function compressVideo(
 
     await new Promise<void>((resolve) => {
       video.onended = () => resolve();
-      // Cap at max 45 seconds or duration
-      const duration = Math.min(video.duration || 30, 45);
+      const duration = Math.min(video.duration || maxDuration, maxDuration);
       setTimeout(resolve, (duration + 1) * 1000);
     });
 
@@ -314,7 +340,6 @@ export async function compressVideo(
       recorder.stop();
     }
     video.pause();
-    URL.revokeObjectURL(videoUrl);
 
     const compressedBlob = await transcodePromise;
     const effectiveBlob = compressedBlob.size < originalSize ? compressedBlob : file;
@@ -335,6 +360,18 @@ export async function compressVideo(
       compressedSize: originalSize,
       compressionRatio: 0
     };
+  } finally {
+    video.pause();
+    video.removeAttribute('src');
+    video.load();
+    if (stream) {
+      stream.getTracks().forEach(t => t.stop());
+    }
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    URL.revokeObjectURL(videoUrl);
   }
 }
 
@@ -400,10 +437,9 @@ export async function uploadJobAttachment(
       try {
         if (onProgress) onProgress(20);
         const comp = await compressImage(file, {
-          maxWidth: 1600,
-          maxHeight: 1600,
-          quality: 0.82,
-          mimeType: 'image/jpeg'
+          maxWidth: 1280,
+          maxHeight: 1280,
+          quality: 0.78
         });
         uploadBlob = comp.blob;
         originalSize = comp.originalSize;
@@ -417,7 +453,7 @@ export async function uploadJobAttachment(
       try {
         if (onProgress) onProgress(20);
         const comp = await compressVideo(file, {
-          targetBitrate: 1000000 // 1 Mbps
+          targetBitrate: 850000 // 850 kbps
         });
         uploadBlob = comp.blob;
         originalSize = comp.originalSize;
@@ -433,10 +469,19 @@ export async function uploadJobAttachment(
   // 3. Generate clean storage path
   const safeJobCardId = String(jobCardId).replace(/[^a-zA-Z0-9_-]/g, '_');
   const baseName = fileName || (file instanceof File ? file.name : `attachment_${Date.now()}`);
-  const ext = baseName.includes('.') ? baseName.split('.').pop() : (fileType === 'video' ? 'mp4' : 'jpg');
-  const cleanExt = (ext || 'jpg').toLowerCase();
+  const detectedExt =
+    fileType === 'image'
+      ? uploadBlob.type === 'image/webp'
+        ? 'webp'
+        : uploadBlob.type === 'image/png'
+          ? 'png'
+          : 'jpg'
+      : uploadBlob.type.includes('webm')
+        ? 'webm'
+        : (baseName.includes('.') ? baseName.split('.').pop() : 'mp4');
+  const cleanExt = (detectedExt || 'jpg').toLowerCase();
   const storagePath = `${safeJobCardId}/${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${cleanExt}`;
-  const contentType = uploadBlob.type || (fileType === 'video' ? 'video/mp4' : 'image/jpeg');
+  const contentType = uploadBlob.type || (fileType === 'video' ? 'video/mp4' : 'image/webp');
 
   // 4. Upload to Supabase Storage
   let publicUrl = '';

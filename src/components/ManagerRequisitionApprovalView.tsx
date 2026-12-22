@@ -5,6 +5,7 @@ import {
   markRequisitionStatus,
   reviewAdditionalWorkAndAddTasks,
   approveAdditionalWorkAndAllot,
+  buildCustomerApprovalShareText,
   getAllEmployees,
   getStandardJobs
 } from '../lib/storage';
@@ -29,7 +30,10 @@ import {
   Camera,
   Video,
   BellRing,
-  UserCheck
+  UserCheck,
+  MessageCircle,
+  Building2,
+  ExternalLink
 } from 'lucide-react';
 
 interface ManagerRequisitionApprovalViewProps {
@@ -207,19 +211,29 @@ export function ManagerRequisitionApprovalView({
     }));
   };
 
-  // Manager Step 1 for Additional Work: Review & Add Tasks Needed (Status -> AWAITING_CUSTOMER_APPROVAL)
-  const handleReviewAndAddTasksForApproval = (cardId: string, taskId: string, req: TaskRequisition, defaultCat: TaskCategory) => {
+  // Manager Step 1 for Additional Work: Estimate Cost & Route (Retail -> Notify Customer | Cars24 -> Manager Approval Only)
+  const handleReviewAndAddTasksForApproval = (
+    cardId: string,
+    taskId: string,
+    req: TaskRequisition,
+    defaultCat: TaskCategory,
+    isCars24Card: boolean
+  ) => {
     const tasksToSave = getProposedTasksForReq(req, defaultCat).filter(t => t.title.trim() !== '');
     if (tasksToSave.length === 0) {
-      showToast('error', 'Please enter at least one task title to resolve the issue.');
+      showToast('error', 'Please enter at least one task title to resolve the concern.');
       return;
     }
-    const notes = approvalInputs[req.id]?.notes || 'Manager reviewed discovery and added tasks for approval';
+    const notes = approvalInputs[req.id]?.notes || (isCars24Card ? 'Estimate saved — Cars24 Manager Approval Only' : 'Estimate sent to customer for approval');
     reviewAdditionalWorkAndAddTasks(cardId, taskId, req.id, tasksToSave, notes);
-    showToast('success', `Saved ${tasksToSave.length} task(s) on Job Card (Status: Needs Approval). Mark Approved when ready to allot!`);
+    if (isCars24Card) {
+      showToast('success', `Saved estimate for ${tasksToSave.length} task(s). Cars24 vehicle — click "Approve & Allot" when ready.`);
+    } else {
+      showToast('success', `Estimate saved & Customer notified for ${tasksToSave.length} task(s)! Share via WhatsApp if needed.`);
+    }
   };
 
-  // Manager Step 2 for Additional Work: Mark Approved & Allot to Mechanic (Notifies Mechanic with Sound to Proceed!)
+  // Manager Step 2 / Cars24 Direct Approval: Mark Approved & Allot to Mechanic (Notifies Mechanic with Sound to Proceed!)
   const handleMarkApprovedAndAllot = (cardId: string, taskId: string, req: TaskRequisition, defaultCat: TaskCategory) => {
     const tasksToAllot = getProposedTasksForReq(req, defaultCat).filter(t => t.title.trim() !== '');
     if (tasksToAllot.length === 0) {
@@ -229,7 +243,7 @@ export function ManagerRequisitionApprovalView({
     const notes = approvalInputs[req.id]?.notes || 'Approved by Manager — Proceed with repair';
     approveAdditionalWorkAndAllot(cardId, taskId, req.id, tasksToAllot, notes);
     const mechanicNames = Array.from(new Set(tasksToAllot.map(t => t.assignedToName || req.requestedByEmployeeName))).join(', ');
-    showToast('success', `✅ Approved & Allotted ${tasksToAllot.length} task(s) to ${mechanicNames}! Employee notified to proceed.`);
+    showToast('success', `Approved & Allotted ${tasksToAllot.length} task(s) to ${mechanicNames}! Mechanic notified to proceed.`);
   };
 
   // Approve Standard Part Requisition
@@ -484,36 +498,42 @@ export function ManagerRequisitionApprovalView({
                 {/* Header Context Bar: Vehicle & Task Info */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200/60 dark:border-slate-800 pb-3">
                   <div className="flex items-center gap-2 flex-wrap text-xs">
-                    <span className="font-mono font-extrabold text-amber-700 dark:text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/20">
-                      🚘 {card.vehicle.registrationNumber} — {card.vehicle.make} {card.vehicle.model}
+                    <span className="font-mono font-extrabold text-slate-900 dark:text-white bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
+                      {card.vehicle.registrationNumber} · {card.vehicle.make} {card.vehicle.model}
                     </span>
+                    {card.isCars24 ? (
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/30 inline-flex items-center gap-1">
+                        <Building2 className="w-3 h-3" /> Cars24 · Manager Only
+                      </span>
+                    ) : (
+                      <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 inline-flex items-center gap-1">
+                        <User className="w-3 h-3" /> Retail Customer
+                      </span>
+                    )}
                     <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
                       isAdditionalWork
-                        ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300 border border-purple-500/30'
+                        ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
                         : 'bg-blue-500/15 text-blue-700 dark:text-blue-300'
                     }`}>
-                      {isAdditionalWork ? '🔧 Additional Work Discovery' : '📦 Part Requisition'}
+                      {isAdditionalWork ? 'Concern + Add-on Work' : 'Part Requisition'}
                     </span>
-                    <span className="text-slate-400">•</span>
-                    <span className="font-bold text-slate-700 dark:text-slate-300">
-                      Raised by: {req.requestedByEmployeeName}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      ({req.createdAt})
+                    <span className="text-slate-400">·</span>
+                    <span className="font-semibold text-slate-600 dark:text-slate-300">
+                      By {req.requestedByEmployeeName}
                     </span>
                   </div>
 
                   <div className="flex items-center gap-2">
                     <span className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-black uppercase flex items-center gap-1 ${
                       isPending ? 'bg-amber-500 text-slate-950' :
-                      isAwaitingCustomerApproval ? 'bg-orange-500 text-white' :
+                      isAwaitingCustomerApproval ? 'bg-blue-600 text-white' :
                       isApproved ? 'bg-emerald-600 text-white' :
                       isRejected ? 'bg-rose-600 text-white' :
-                      'bg-blue-600 text-white'
+                      'bg-slate-600 text-white'
                     }`}>
-                      {isPending ? '1. Needs Manager Review' :
-                       isAwaitingCustomerApproval ? '2. Tasks Added — Awaiting Approval' :
-                       isApproved ? '3. Approved & Allotted to Mechanic' :
+                      {isPending ? (card.isCars24 ? 'Needs Estimate & Approval' : 'Needs Manager Estimate') :
+                       isAwaitingCustomerApproval ? 'Awaiting Customer Approval' :
+                       isApproved ? 'Approved & Allotted' :
                        req.status}
                     </span>
                     <button
@@ -525,6 +545,36 @@ export function ManagerRequisitionApprovalView({
                     </button>
                   </div>
                 </div>
+
+                {/* 3-Step Visual Workflow Stepper for Additional Work */}
+                {isAdditionalWork && (
+                  <div className="grid grid-cols-3 gap-2 text-[10px] font-bold">
+                    <div className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border border-emerald-500/20">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">1. Concern Raised</span>
+                    </div>
+                    <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
+                      isAwaitingCustomerApproval || isApproved
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                        : 'bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                    }`}>
+                      {isAwaitingCustomerApproval || isApproved ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : <Clock className="w-3.5 h-3.5 shrink-0" />}
+                      <span className="truncate">2. Cost Estimate</span>
+                    </div>
+                    <div className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border ${
+                      isApproved
+                        ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20'
+                        : isAwaitingCustomerApproval
+                        ? 'bg-blue-500/10 text-blue-700 dark:text-blue-300 border-blue-500/30'
+                        : isRejected
+                        ? 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/30'
+                        : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-200 dark:border-slate-700'
+                    }`}>
+                      {isApproved ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0" /> : isRejected ? <XCircle className="w-3.5 h-3.5 shrink-0" /> : <ShieldCheck className="w-3.5 h-3.5 shrink-0" />}
+                      <span className="truncate">{card.isCars24 ? '3. Manager Approval' : '3. Customer Approval'}</span>
+                    </div>
+                  </div>
+                )}
 
                 {/* ADDITIONAL WORK DISCOVERY FULL WORKFLOW */}
                 {isAdditionalWork ? (
@@ -772,37 +822,86 @@ export function ManagerRequisitionApprovalView({
                               className="w-full px-2.5 py-1.5 text-xs rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                             />
 
-                            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
-                              {/* Step 1: Save Tasks (Awaiting Customer/Final Approval) */}
-                              <button
-                                type="button"
-                                onClick={() => handleReviewAndAddTasksForApproval(card.id, task.id, req, task.category)}
-                                className="flex-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <Clock className="w-3.5 h-3.5 stroke-[2.5]" />
-                                <span>
-                                  {isAwaitingCustomerApproval ? 'Update Tasks (Awaiting Approval)' : '1. Add Tasks (Needs Approval)'}
-                                </span>
-                              </button>
+                            <div className="flex flex-col gap-2 pt-1">
+                              {card.isCars24 ? (
+                                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMarkApprovedAndAllot(card.id, task.id, req, task.category)}
+                                    className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-black text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                  >
+                                    <ShieldCheck className="w-4 h-4 stroke-[2.5]" />
+                                    <span>Approve & Allot (Cars24 — Manager Only)</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReviewAndAddTasksForApproval(card.id, task.id, req, task.category, true)}
+                                    className="px-3 py-2.5 rounded-xl bg-slate-200 hover:bg-slate-300 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-800 dark:text-slate-100 font-bold text-xs transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Clock className="w-3.5 h-3.5" />
+                                    <span>Save Draft</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReject(card.id, task.id, req)}
+                                    className="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
+                                  >
+                                    <X className="w-4 h-4 stroke-[3]" />
+                                    <span>Reject</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReviewAndAddTasksForApproval(card.id, task.id, req, task.category, false)}
+                                      className="flex-1 py-2.5 px-3 rounded-xl bg-blue-600 hover:bg-blue-500 active:scale-[0.98] text-white font-black text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                    >
+                                      <BellRing className="w-3.5 h-3.5 stroke-[2.5]" />
+                                      <span>
+                                        {isAwaitingCustomerApproval ? 'Update Estimate & Re-Notify Customer' : 'Set Estimate & Notify Customer'}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleMarkApprovedAndAllot(card.id, task.id, req, task.category)}
+                                      className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-[0.98] text-white font-black text-xs shadow-sm transition-all flex items-center justify-center gap-1.5 cursor-pointer"
+                                    >
+                                      <UserCheck className="w-3.5 h-3.5 stroke-[2.5]" />
+                                      <span>Customer Approved — Allot</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReject(card.id, task.id, req)}
+                                      className="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
+                                    >
+                                      <X className="w-4 h-4 stroke-[3]" />
+                                      <span>Reject</span>
+                                    </button>
+                                  </div>
 
-                              {/* Step 2: Mark Approved & Allot to Mechanic (Notifies Mechanic to Proceed) */}
-                              <button
-                                type="button"
-                                onClick={() => handleMarkApprovedAndAllot(card.id, task.id, req, task.category)}
-                                className="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-black text-xs shadow-md shadow-emerald-600/20 transition-all flex items-center justify-center gap-1.5 cursor-pointer"
-                              >
-                                <BellRing className="w-3.5 h-3.5 stroke-[2.5]" />
-                                <span>2. Mark Approved & Allot (Notify to Proceed)</span>
-                              </button>
-
-                              <button
-                                type="button"
-                                onClick={() => handleReject(card.id, task.id, req)}
-                                className="px-3 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-all flex items-center justify-center gap-1 cursor-pointer"
-                              >
-                                <X className="w-4 h-4 stroke-[3]" />
-                                <span>Reject</span>
-                              </button>
+                                  {card.customer.phone && (
+                                    <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+                                      <span className="text-slate-500 dark:text-slate-400">
+                                        Retail Customer: <strong className="text-slate-700 dark:text-slate-200">{card.customer.name}</strong> ({card.customer.phone})
+                                      </span>
+                                      <a
+                                        href={`https://wa.me/${card.customer.phone.replace(/\D/g, '').replace(/^0/, '91')}?text=${encodeURIComponent(
+                                          buildCustomerApprovalShareText(card, proposedTasks)
+                                        )}`}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 font-bold"
+                                      >
+                                        <MessageCircle className="w-3.5 h-3.5" />
+                                        <span>WhatsApp Estimate</span>
+                                        <ExternalLink className="w-3 h-3" />
+                                      </a>
+                                    </div>
+                                  )}
+                                </>
+                              )}
                             </div>
                           </div>
                         ) : (

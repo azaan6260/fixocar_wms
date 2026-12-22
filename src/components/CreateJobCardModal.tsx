@@ -6,6 +6,7 @@ import { createJobCard, getActiveJobCardForRegNo, getDefaultWorkshopForCreation,
 import { JobAllotmentPipeline, AllocatedTaskItem } from './JobAllotmentPipeline';
 import { PaintBatchAllotmentControl } from './PaintBatchAllotmentControl';
 import { AddCustomJobModal, CustomJobData } from './AddCustomJobModal';
+import { QuickCustomTaskBar } from './QuickCustomTaskBar';
 import { LicensePlateScannerModal } from './LicensePlateScannerModal';
 import { CarModelSelector } from './CarModelSelector';
 import { FuelTypeBadge } from './FuelTypeBadge';
@@ -1225,11 +1226,42 @@ export function CreateJobCardModal({
                   <button
                     type="button"
                     onClick={handleAddTask}
-                    className="text-xs text-amber-600 dark:text-amber-400 font-semibold hover:underline flex items-center gap-1"
+                    className="text-xs text-amber-600 dark:text-amber-400 font-semibold hover:underline flex items-center gap-1 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
-                    Add Custom Task
+                    Advanced Custom Job
                   </button>
+                </div>
+
+                <div className="mb-3">
+                  <QuickCustomTaskBar
+                    employees={employees}
+                    isCars24={isCars24}
+                    compact
+                    onAddTask={(qt) => {
+                      setTasks(prev => [
+                        ...prev,
+                        {
+                          title: qt.title,
+                          category: qt.category,
+                          team: qt.team,
+                          assignedToId: qt.assignedToId,
+                          assignedToName: qt.assignedToName,
+                          assignedType: 'EMPLOYEE',
+                          estimatedCost: Math.round(qt.customerPrice * 0.5),
+                          customerPrice: qt.customerPrice,
+                          retailPrice: qt.customerPrice,
+                          cars24Price: isCars24 ? qt.customerPrice : undefined,
+                          partPrice: qt.partPrice,
+                          labourPrice: qt.labourPrice,
+                          isTaxInclusive: true,
+                          requiresCustomerApproval: false,
+                          isContractBasis: qt.isContractBasis,
+                          contractorPayout: 0
+                        }
+                      ]);
+                    }}
+                  />
                 </div>
 
                 <div className="space-y-2 max-h-60 overflow-y-auto pr-1">

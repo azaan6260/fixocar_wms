@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { VehicleCheckIn, CheckInStatus, FuelType, City, Workshop, JobCard } from '../types';
 import { getVehicleCheckIns, createVehicleCheckIn, updateVehicleCheckIn, deleteVehicleCheckIn, updateJobCard, getJobCards, getAllJobCards, getActiveCheckInForRegNo, getActiveJobCardForRegNo, getDefaultWorkshopForCreation, normalizeRegNo, subscribeToStore, getAuthUser, getCities, getWorkshops, dispatchToastNotification, getUnifiedVehicleStatusInfo } from '../lib/storage';
-import { compressImageFile } from '../lib/imageCompressor';
+import { uploadCheckInPhoto } from '../lib/storageService';
 import { LicensePlateScannerModal } from './LicensePlateScannerModal';
 import { CarModelSelector } from './CarModelSelector';
 import { FuelTypeBadge } from './FuelTypeBadge';
@@ -123,6 +123,7 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
   // Camera & File Upload State
   const [isCameraModalOpen, setIsCameraModalOpen] = useState(false);
   const [isCompressingPhoto, setIsCompressingPhoto] = useState(false);
+  const [photoUploadBadge, setPhotoUploadBadge] = useState<string>('');
   const [cameraTarget, setCameraTarget] = useState<'checkIn' | 'checkOut'>('checkIn');
   const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
   const [cameraError, setCameraError] = useState<string | null>(null);
@@ -133,28 +134,30 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
   const checkOutFileInputRef = React.useRef<HTMLInputElement>(null);
   const checkOutCameraInputRef = React.useRef<HTMLInputElement>(null);
 
-  // Photo File Upload Handler
+  // Photo File Upload Handler (WebP compressed -> Supabase Storage, never bloated base64)
   const handlePhotoFileUpload = async (e: React.ChangeEvent<HTMLInputElement>, isExit = false) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     setIsCompressingPhoto(true);
     try {
-      const compressedDataUrl = await compressImageFile(file, 600, 600, 0.65);
-      if (compressedDataUrl) {
+      const targetReg = isExit ? (checkOutItem?.registrationNumber || 'EXIT') : (regNo || 'CHECKIN');
+      const uploaded = await uploadCheckInPhoto(file, targetReg, isExit ? 'checkout' : 'checkin');
+      if (uploaded.url) {
         if (isExit) {
-          setExitPhotoUrl(compressedDataUrl);
+          setExitPhotoUrl(uploaded.url);
         } else {
-          setPhotoUrl(compressedDataUrl);
+          setPhotoUrl(uploaded.url);
         }
+        setPhotoUploadBadge(
+          `${Math.round(uploaded.compressedSize / 1024)} KB ${uploaded.mimeType.includes('webp') ? 'WebP' : 'JPG'}` +
+          (uploaded.compressionRatio > 0 ? ` · Saved ${uploaded.compressionRatio}%` : '') +
+          (uploaded.uploadedToStorage ? ' · Cloud' : ' · Local')
+        );
       }
     } catch (err) {
-      console.warn('Image processing fallback:', err);
-      if (isExit) {
-        setExitPhotoUrl(SAMPLE_DRIVER_CAR_PHOTOS[1].url);
-      } else {
-        setPhotoUrl(SAMPLE_DRIVER_CAR_PHOTOS[0].url);
-      }
+      console.warn('Image upload failed:', err);
+      setPhotoUploadBadge('Could not read photo — please try again');
     } finally {
       setIsCompressingPhoto(false);
       e.target.value = '';
@@ -209,18 +212,47 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
   const capturePhotoFromStream = () => {
     if (!cameraVideoRef.current) return;
     const video = cameraVideoRef.current;
+    const targetIsExit = cameraTarget === 'checkOut';
+    const maxDim = 1024;
+    let width = video.videoWidth || 1024;
+    let height = video.videoHeight || 768;
+    if (width > maxDim || height > maxDim) {
+      const ratio = Math.min(maxDim / width, maxDim / height);
+      width = Math.round(width * ratio);
+      height = Math.round(height * ratio);
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth || 640;
-    canvas.height = video.videoHeight || 480;
+    canvas.width = width;
+    canvas.height = height;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-      if (cameraTarget === 'checkOut') {
-        setExitPhotoUrl(dataUrl);
-      } else {
-        setPhotoUrl(dataUrl);
-      }
+      ctx.drawImage(video, 0, 0, width, height);
+      setIsCompressingPhoto(true);
+      canvas.toBlob(
+        async (blob) => {
+          canvas.width = 0;
+          canvas.height = 0;
+          try {
+            if (!blob) return;
+            const targetReg = targetIsExit ? (checkOutItem?.registrationNumber || 'EXIT') : (regNo || 'CHECKIN');
+            const uploaded = await uploadCheckInPhoto(blob, targetReg, targetIsExit ? 'checkout' : 'checkin');
+            if (uploaded.url) {
+              if (targetIsExit) setExitPhotoUrl(uploaded.url);
+              else setPhotoUrl(uploaded.url);
+              setPhotoUploadBadge(
+                `${Math.round(uploaded.compressedSize / 1024)} KB ${uploaded.mimeType.includes('webp') ? 'WebP' : 'JPG'}` +
+                (uploaded.uploadedToStorage ? ' · Cloud' : ' · Local')
+              );
+            }
+          } catch (err) {
+            console.warn('Snapshot upload failed:', err);
+          } finally {
+            setIsCompressingPhoto(false);
+          }
+        },
+        'image/webp',
+        0.76
+      );
     }
     stopCamera();
   };
@@ -1580,8 +1612,8 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
                             <CheckCircle2 className="w-4 h-4" />
                             <span>Photo Attached & Optimized</span>
                           </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-xs">
-                            {photoUrl.startsWith('data:image') ? 'Compressed Upload Photo (Image)' : photoUrl}
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold truncate max-w-xs">
+                            {photoUploadBadge || (photoUrl.startsWith('data:image') ? 'Compact local photo (offline fallback)' : 'Stored in cloud CDN')}
                           </p>
                         </div>
                       </div>
@@ -1843,8 +1875,8 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
                             <CheckCircle2 className="w-4 h-4" />
                             <span>Departure Photo Attached</span>
                           </div>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate max-w-xs">
-                            {exitPhotoUrl.startsWith('data:image') ? 'Captured Photo (Image)' : exitPhotoUrl}
+                          <p className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold truncate max-w-xs">
+                            {photoUploadBadge || (exitPhotoUrl.startsWith('data:image') ? 'Compact local photo (offline fallback)' : 'Stored in cloud CDN')}
                           </p>
                         </div>
                       </div>

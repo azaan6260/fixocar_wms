@@ -34,8 +34,20 @@ function loadPersistedSupabaseConfig() {
 
   // Environment variables always take precedence over local file
   const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || fileData.supabaseUrl || '').trim();
-  const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY || fileData.supabaseAnonKey || '').trim();
-  const supabaseServiceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || fileData.supabaseServiceKey || '').trim();
+  const supabaseAnonKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.SUPABASE_PUBLISHABLE_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY ||
+    fileData.supabaseAnonKey ||
+    ''
+  ).trim();
+  const supabaseServiceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    fileData.supabaseServiceKey ||
+    ''
+  ).trim();
 
   if (supabaseUrl && !process.env.SUPABASE_URL) {
     process.env.SUPABASE_URL = supabaseUrl;
@@ -64,7 +76,7 @@ function savePersistedPublicSupabaseConfig(url: string, anonKey: string) {
       supabaseUrl: url.trim(),
       supabaseAnonKey: anonKey.trim(),
       // Preserve server-side service key if present in local file; never accept it over HTTP
-      ...(existing.supabaseServiceKey && !process.env.SUPABASE_SERVICE_ROLE_KEY
+      ...(existing.supabaseServiceKey && !process.env.SUPABASE_SERVICE_ROLE_KEY && !process.env.SUPABASE_SECRET_KEY
         ? { supabaseServiceKey: existing.supabaseServiceKey }
         : {})
     };
@@ -89,8 +101,12 @@ function savePersistedPublicSupabaseConfig(url: string, anonKey: string) {
 
 function getJwtRole(token?: string): string | null {
   if (!token) return null;
+  const trimmed = token.trim();
+  // Support new Supabase opaque API keys alongside legacy JWT keys
+  if (trimmed.startsWith('sb_secret_')) return 'service_role';
+  if (trimmed.startsWith('sb_publishable_')) return 'anon';
   try {
-    const parts = token.trim().split('.');
+    const parts = trimmed.split('.');
     if (parts.length === 3) {
       const payload = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf-8'));
       return payload.role || null;
@@ -3548,11 +3564,11 @@ Return valid JSON ONLY.`;
       });
     }
 
-    const { supabaseUrl = '', supabaseAnonKey = '', supabaseServiceKey } = req.body || {};
-    if (supabaseServiceKey) {
+    const { supabaseUrl = '', supabaseAnonKey = '', supabaseServiceKey, supabaseSecretKey } = req.body || {};
+    if (supabaseServiceKey || supabaseSecretKey) {
       return res.status(400).json({
         success: false,
-        error: 'SUPABASE_SERVICE_ROLE_KEY cannot be submitted over HTTP. Set it as a server environment variable.'
+        error: 'SUPABASE_SECRET_KEY / SUPABASE_SERVICE_ROLE_KEY cannot be submitted over HTTP. Set it as a server environment variable.'
       });
     }
 

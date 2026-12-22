@@ -2192,16 +2192,28 @@ export function addRequisitionToTask(
     proposedTasks?: ProposedAdditionalTask[];
   }
 ) {
+  const reqId = `REQ-${Date.now().toString().slice(-6)}`;
+  const linkedConcernId = reqData.itemType === 'ADDITIONAL_WORK'
+    ? `CON-${Date.now().toString().slice(-6)}`
+    : undefined;
+
   const newReq: TaskRequisition = {
-    id: `REQ-${Date.now().toString().slice(-6)}`,
+    id: reqId,
     taskId,
     jobCardId,
     ...reqData,
+    concernId: linkedConcernId,
     status: 'PENDING_APPROVAL',
     createdAt: new Date().toLocaleString(),
   };
 
   updateJobCard(jobCardId, (card) => {
+    const approvalRoute: 'CUSTOMER' | 'MANAGER_CARS24' = card.isCars24 ? 'MANAGER_CARS24' : 'CUSTOMER';
+    const enrichedReq: TaskRequisition = {
+      ...newReq,
+      approvalRoute
+    };
+
     const newProofItems: ProofMediaItem[] = [];
     if (reqData.photoUrl) {
       newProofItems.push({
@@ -2215,7 +2227,7 @@ export function addRequisitionToTask(
         mediaType: 'image',
         url: reqData.photoUrl,
         title: `Additional Work Photo: ${reqData.title}`,
-        category: 'CUSTOMER_APPROVAL_NEEDED',
+        category: card.isCars24 ? 'DURING_REPAIR' : 'CUSTOMER_APPROVAL_NEEDED',
         notes: reqData.reason || 'Found after opening assembly',
         capturedByEmployeeId: reqData.requestedByEmployeeId,
         capturedByEmployeeName: reqData.requestedByEmployeeName,
@@ -2234,7 +2246,7 @@ export function addRequisitionToTask(
         mediaType: 'video',
         url: reqData.videoUrl,
         title: `Additional Work Video: ${reqData.title}`,
-        category: 'CUSTOMER_APPROVAL_NEEDED',
+        category: card.isCars24 ? 'DURING_REPAIR' : 'CUSTOMER_APPROVAL_NEEDED',
         notes: reqData.reason || 'Video inspection of additional work needed',
         capturedByEmployeeId: reqData.requestedByEmployeeId,
         capturedByEmployeeName: reqData.requestedByEmployeeName,
@@ -2242,15 +2254,31 @@ export function addRequisitionToTask(
       });
     }
 
+    const linkedConcern: TaskConcern | null = linkedConcernId
+      ? {
+          id: linkedConcernId,
+          taskId,
+          jobCardId,
+          raisedByEmployeeId: reqData.requestedByEmployeeId,
+          raisedByEmployeeName: reqData.requestedByEmployeeName,
+          issueDescription: `[Additional Work] ${reqData.title}${reqData.reason ? ` — ${reqData.reason}` : ''}`,
+          urgency: reqData.urgency || 'HIGH',
+          status: 'OPEN',
+          createdAt: new Date().toLocaleString()
+        }
+      : null;
+
     return {
       ...card,
       proofMedia: newProofItems.length > 0 ? [...newProofItems, ...(card.proofMedia || [])] : card.proofMedia,
       tasks: card.tasks.map(t => {
         if (t.id === taskId) {
           const existingReqs = t.requisitions || [];
+          const existingConcerns = t.concerns || [];
           return {
             ...t,
-            requisitions: [newReq, ...existingReqs],
+            requisitions: [enrichedReq, ...existingReqs],
+            concerns: linkedConcern ? [linkedConcern, ...existingConcerns] : existingConcerns,
             proofMedia: newProofItems.length > 0 ? [...newProofItems, ...(t.proofMedia || [])] : t.proofMedia
           };
         }
@@ -2262,9 +2290,29 @@ export function addRequisitionToTask(
   return newReq;
 }
 
+export function buildCustomerApprovalShareText(
+  card: JobCard,
+  items: { title: string; customerPrice: number; notes?: string }[]
+): string {
+  const lines = items.map(
+    (item, idx) => `${idx + 1}. ${item.title.replace(/^\[.*?\]\s*/, '')} — ₹${(Number(item.customerPrice) || 0).toLocaleString('en-IN')}`
+  );
+  const total = items.reduce((s, i) => s + (Number(i.customerPrice) || 0), 0);
+  return [
+    `Hello ${card.customer.name},`,
+    `During inspection of your ${card.vehicle.make} ${card.vehicle.model} (${card.vehicle.registrationNumber}) under Job Card ${card.id}, our mechanic identified additional work:`,
+    '',
+    ...lines,
+    '',
+    `Estimated Additional Total: ₹${total.toLocaleString('en-IN')} (incl. GST)`,
+    `Please reply YES to approve or open your FixoCar Customer Portal to review photos & approve.`
+  ].join('\n');
+}
+
 /**
- * Manager Step 1: Manager reviews Employee's Additional Work Discovery (photo/video + notes)
- * and adds the required tasks to resolve the issue, marking them as AWAITING_CUSTOMER_APPROVAL.
+ * Manager Step 1: Manager adds estimated cost (part + labour) & tasks for an Additional Work Discovery.
+ * - For Retail Customers: sets status -> AWAITING_CUSTOMER_APPROVAL and notifies the customer.
+ * - For Cars24 Vehicles: keeps approval strictly manager-side (no customer notification).
  */
 export function reviewAdditionalWorkAndAddTasks(
   jobCardId: string,
@@ -2276,13 +2324,19 @@ export function reviewAdditionalWorkAndAddTasks(
   let vehicleReg = '';
   let employeeName = '';
   let employeeId = '';
+  let isCars24Vehicle = false;
+  let customerName = '';
+  let totalProposedAmount = 0;
 
   updateJobCard(jobCardId, (card) => {
     vehicleReg = card.vehicle.registrationNumber;
-    let targetReq: TaskRequisition | undefined;
+    isCars24Vehicle = Boolean(card.isCars24);
+    customerName = card.customer.name;
 
     const totalProposedPrice = proposedTasks.reduce((sum, pt) => sum + (Number(pt.customerPrice) || 0), 0);
+    totalProposedAmount = totalProposedPrice;
     const createdTasksToAdd: JobTask[] = [];
+    const approvalRoute: 'CUSTOMER' | 'MANAGER_CARS24' = isCars24Vehicle ? 'MANAGER_CARS24' : 'CUSTOMER';
 
     // Remove any previously drafted unapproved tasks for this requisition so we don't duplicate
     const baseTasks = card.tasks.filter(t => !(t.linkedRequisitionId === requisitionId && t.approvalStatus === 'PENDING'));
@@ -2290,9 +2344,10 @@ export function reviewAdditionalWorkAndAddTasks(
     const updatedTasksWithReq = baseTasks.map(t => {
       const hasTargetReq = t.id === taskId || (t.requisitions || []).some(r => r.id === requisitionId);
       if (hasTargetReq) {
+        let linkedConcernId: string | undefined;
         const updatedReqs = (t.requisitions || []).map(r => {
           if (r.id === requisitionId) {
-            targetReq = r;
+            linkedConcernId = r.concernId;
             employeeName = r.requestedByEmployeeName || t.assignedToName || 'Mechanic';
             employeeId = r.requestedByEmployeeId || t.assignedToId || '';
 
@@ -2322,7 +2377,7 @@ export function reviewAdditionalWorkAndAddTasks(
                 isContractBasis: Boolean(pt.isContractBasis),
                 contractorPayout: pt.isContractBasis ? (pt.contractorPayout || 0) : 0,
                 status: 'ON_HOLD',
-                requiresCustomerApproval: true,
+                requiresCustomerApproval: !isCars24Vehicle,
                 isCustomerApproved: null,
                 isAdditionalWork: true,
                 additionalWorkRequestedBy: r.requestedByEmployeeName || t.assignedToName,
@@ -2331,7 +2386,7 @@ export function reviewAdditionalWorkAndAddTasks(
                 linkedRequisitionId: requisitionId,
                 additionalWorkPhotoUrl: r.photoUrl,
                 additionalWorkVideoUrl: r.videoUrl,
-                notes: managerNotes || r.reason || `Reviewed by Manager — Awaiting Approval`
+                notes: managerNotes || r.reason || (isCars24Vehicle ? 'Estimate added — Awaiting Manager Approval (Cars24)' : 'Estimate added — Awaiting Customer Approval')
               });
 
               return {
@@ -2344,7 +2399,8 @@ export function reviewAdditionalWorkAndAddTasks(
 
             return {
               ...r,
-              status: 'AWAITING_CUSTOMER_APPROVAL' as const,
+              approvalRoute,
+              status: isCars24Vehicle ? ('PENDING_APPROVAL' as const) : ('AWAITING_CUSTOMER_APPROVAL' as const),
               suggestedPrice: totalProposedPrice,
               customerPrice: totalProposedPrice,
               managerNotes: managerNotes || r.managerNotes,
@@ -2354,9 +2410,19 @@ export function reviewAdditionalWorkAndAddTasks(
           return r;
         });
 
+        // Mark linked concern as ACKNOWLEDGED once manager adds cost estimate
+        const updatedConcerns = linkedConcernId
+          ? (t.concerns || []).map(c =>
+              c.id === linkedConcernId
+                ? { ...c, status: 'ACKNOWLEDGED' as const, resolutionNotes: managerNotes || `Estimate added (₹${totalProposedPrice.toLocaleString('en-IN')})` }
+                : c
+            )
+          : t.concerns;
+
         return {
           ...t,
-          requisitions: updatedReqs
+          requisitions: updatedReqs,
+          concerns: updatedConcerns
         };
       }
       return t;
@@ -2364,20 +2430,35 @@ export function reviewAdditionalWorkAndAddTasks(
 
     return {
       ...card,
+      status: isCars24Vehicle ? card.status : 'ESTIMATE_PENDING',
       tasks: [...updatedTasksWithReq, ...createdTasksToAdd]
     };
   });
 
   if (vehicleReg) {
-    dispatchToastNotification({
-      type: 'STATUS_CHANGE',
-      title: `⏳ Additional Work Reviewed — Awaiting Approval`,
-      message: `Manager added ${proposedTasks.length} task(s) for ${vehicleReg}. Waiting for approval before ${employeeName || 'mechanic'} proceeds.`,
-      vehicleReg,
-      jobCardId,
-      targetEmployeeId: employeeId || undefined,
-      targetEmployeeName: employeeName || undefined
-    });
+    if (isCars24Vehicle) {
+      dispatchToastNotification({
+        type: 'STATUS_CHANGE',
+        title: `Estimate Saved — Manager Approval Needed (Cars24)`,
+        message: `Estimated ₹${totalProposedAmount.toLocaleString('en-IN')} for ${vehicleReg}. Cars24 fleet work requires Manager approval only.`,
+        vehicleReg,
+        jobCardId,
+        amount: totalProposedAmount,
+        targetEmployeeId: employeeId || undefined,
+        targetEmployeeName: employeeName || undefined
+      });
+    } else {
+      dispatchToastNotification({
+        type: 'ADDITIONAL_WORK_REQUESTED',
+        title: `Customer Approval Requested — ${vehicleReg}`,
+        message: `Estimate of ₹${totalProposedAmount.toLocaleString('en-IN')} sent to ${customerName || 'customer'} for ${proposedTasks.length} additional item(s). ${employeeName || 'Mechanic'} notified to wait.`,
+        vehicleReg,
+        jobCardId,
+        amount: totalProposedAmount,
+        targetEmployeeId: employeeId || undefined,
+        targetEmployeeName: employeeName || undefined
+      });
+    }
   }
 }
 
@@ -2413,8 +2494,10 @@ export function approveAdditionalWorkAndAllot(
         parentTaskFallbackAssigneeName = t.assignedToName;
         parentTaskCategory = t.category;
 
+        let linkedConcernId: string | undefined;
         const updatedReqs = (t.requisitions || []).map(r => {
           if (r.id === requisitionId) {
+            linkedConcernId = r.concernId;
             const tasksList = finalTasks && finalTasks.length > 0 ? finalTasks : (r.proposedTasks || []);
             const calcTotal = tasksList.length > 0
               ? tasksList.reduce((s, item) => s + (Number(item.customerPrice) || 0), 0)
@@ -2423,10 +2506,11 @@ export function approveAdditionalWorkAndAllot(
             totalApprovedAmount = calcTotal;
             reqRecord = {
               ...r,
+              approvalRoute: card.isCars24 ? 'MANAGER_CARS24' : 'CUSTOMER',
               status: 'APPROVED' as const,
               approvedPrice: calcTotal,
               customerPrice: calcTotal,
-              managerNotes: managerNotes || r.managerNotes || 'Approved — Proceed with work',
+              managerNotes: managerNotes || r.managerNotes || (card.isCars24 ? 'Manager Approved (Cars24) — Proceed with work' : 'Approved — Proceed with work'),
               approvedAt: new Date().toLocaleString(),
               proposedTasks: tasksList.length > 0 ? tasksList : r.proposedTasks
             };
@@ -2434,7 +2518,16 @@ export function approveAdditionalWorkAndAllot(
           }
           return r;
         });
-        return { ...t, requisitions: updatedReqs };
+
+        const updatedConcerns = linkedConcernId
+          ? (t.concerns || []).map(c =>
+              c.id === linkedConcernId
+                ? { ...c, status: 'RESOLVED' as const, resolutionNotes: managerNotes || 'Approved & allotted to mechanic' }
+                : c
+            )
+          : t.concerns;
+
+        return { ...t, requisitions: updatedReqs, concerns: updatedConcerns };
       }
       return t;
     });
