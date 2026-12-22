@@ -222,6 +222,16 @@ export function HeaderNav({
           if (t.requiresCustomerApproval && (t.isCustomerApproved === undefined || t.isCustomerApproved === null)) {
             count++;
           }
+          if (t.requisitions && t.requisitions.length > 0) {
+            t.requisitions.forEach(req => {
+              if (
+                req.itemType === 'ADDITIONAL_WORK' &&
+                (req.status === 'PENDING_APPROVAL' || req.status === 'AWAITING_CUSTOMER_APPROVAL')
+              ) {
+                count++;
+              }
+            });
+          }
         });
       });
       setPendingApprovals(count);

@@ -382,8 +382,10 @@ export const TechnicianTaskCard = React.memo(function TechnicianTaskCard({
                           : req.status === 'REJECTED'
                           ? '❌ Declined'
                           : req.status === 'AWAITING_CUSTOMER_APPROVAL'
-                          ? '📋 Manager Added Tasks — Awaiting Approval'
-                          : '⏳ Sent to Manager for Review'}
+                          ? '📱 Estimate Sent — Waiting for Customer'
+                          : card.isCars24
+                          ? '🏢 Sent to Manager (Cars24 Approval)'
+                          : '⏳ Sent to Manager for Cost Estimate'}
                       </span>
                     </div>
                     {(req.photoUrl || req.videoUrl) && (
@@ -417,7 +419,9 @@ export const TechnicianTaskCard = React.memo(function TechnicianTaskCard({
           {/* ON HOLD FOR APPROVAL DISPLAY */}
           {isOnHoldForApproval && (
             <div className="grow py-2.5 px-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 font-black text-xs flex items-center justify-center gap-2">
-              <span>🔒 Waiting for Approval to Proceed (स्वीकृति के बाद शुरू करें)</span>
+              <span>
+                🔒 {card.isCars24 ? 'Waiting for Manager Approval (Cars24)' : 'Waiting for Customer / Manager Approval'}
+              </span>
             </div>
           )}
 
@@ -426,7 +430,7 @@ export const TechnicianTaskCard = React.memo(function TechnicianTaskCard({
             <button
               type="button"
               onClick={() => handleSetStatus('IN_PROGRESS')}
-              className="grow py-3 px-4 rounded-xl bg-gradient-to-r from-amber-500 via-amber-400 to-amber-500 hover:from-amber-400 hover:to-amber-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 active:scale-[0.98] transition-all cursor-pointer"
+              className="grow py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-amber-500/20 active:scale-[0.98] transition-all cursor-pointer"
             >
               <Play className="w-4 h-4 fill-slate-950" />
               <span>काम शुरू करें (START WORK)</span>
@@ -438,7 +442,7 @@ export const TechnicianTaskCard = React.memo(function TechnicianTaskCard({
             <button
               type="button"
               onClick={() => handleSetStatus('COMPLETED')}
-              className="grow py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-500 via-emerald-600 to-emerald-500 hover:from-emerald-400 hover:to-emerald-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-500/20 active:scale-[0.98] transition-all cursor-pointer"
+              className="grow py-3 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-sm flex items-center justify-center gap-2 shadow-md shadow-emerald-600/20 active:scale-[0.98] transition-all cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4 stroke-[2.5]" />
               <span>काम पूरा हो गया (COMPLETE)</span>
@@ -462,15 +466,23 @@ export const TechnicianTaskCard = React.memo(function TechnicianTaskCard({
             </div>
           )}
 
-          {/* 1-TAP RAISE ADDITIONAL WORK (PHOTO + VIDEO) BUTTON */}
+          {/* 1-TAP RAISE CONCERN & ADDITIONAL WORK (PHOTO + VIDEO) BUTTON */}
           <button
             type="button"
             onClick={() => setShowAddWorkModal(true)}
-            className="py-3 px-3 rounded-xl bg-orange-500/15 hover:bg-orange-500/25 text-orange-700 dark:text-orange-300 border border-orange-500/40 text-xs font-black flex items-center gap-1.5 shrink-0 transition-all cursor-pointer"
-            title="Found extra issue after opening up? Upload Photo & Video for Manager Review"
+            className={`py-3 px-3 rounded-xl text-xs font-black flex items-center gap-1.5 shrink-0 transition-all cursor-pointer border ${
+              isInProgress
+                ? 'bg-orange-600 hover:bg-orange-500 text-white border-orange-500 shadow-sm'
+                : 'bg-orange-500/15 hover:bg-orange-500/25 text-orange-700 dark:text-orange-300 border-orange-500/40'
+            }`}
+            title={
+              card.isCars24
+                ? 'Found extra issue? Raise concern with photo/video for Manager approval'
+                : 'Found extra issue? Raise concern with photo/video for estimate & customer approval'
+            }
           >
-            <Plus className="w-4 h-4 stroke-[2.5]" />
-            <span>Extra Work</span>
+            <AlertTriangle className="w-3.5 h-3.5 stroke-[2.5]" />
+            <span>{isInProgress ? 'Concern / Extra Work' : 'Extra Work'}</span>
           </button>
 
           {/* SINGLE "MORE ACTIONS" BUTTON */}

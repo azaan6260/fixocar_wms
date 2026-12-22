@@ -36,6 +36,7 @@ import { ManagerRequisitionApprovalView } from './ManagerRequisitionApprovalView
 import { PaintBatchAllotmentControl } from './PaintBatchAllotmentControl';
 import { InteractiveVehicleInspectionChart, VEHICLE_PANELS } from './InteractiveVehicleInspectionChart';
 import { AddCustomJobModal } from './AddCustomJobModal';
+import { QuickCustomTaskBar } from './QuickCustomTaskBar';
 import { mapPanelToStandardJob, getPanelEnvironmentRates, matchTaskToPanelDef, formatPaintTaskTitle } from '../lib/panelMappingHelper';
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { triggerSuccessHaptic } from '../lib/mobileBridge';
@@ -1541,6 +1542,41 @@ export function JobCardDetailView({
                     </div>
                   </div>
 
+                  {isManagerOrHigher && (
+                    <QuickCustomTaskBar
+                      employees={employees}
+                      isCars24={Boolean(card.isCars24)}
+                      onAddTask={(qt) => {
+                        const newTask: JobTask = {
+                          id: `task-q-${Date.now()}`,
+                          jobCardId: card.id,
+                          title: qt.title,
+                          category: qt.category,
+                          assignedToId: qt.assignedToId,
+                          assignedToName: qt.assignedToName,
+                          assignedType: 'EMPLOYEE',
+                          estimatedCost: Math.round(qt.customerPrice * 0.5),
+                          customerPrice: qt.customerPrice,
+                          partPrice: qt.partPrice,
+                          labourPrice: qt.labourPrice,
+                          retailPrice: qt.customerPrice,
+                          cars24Price: card.isCars24 ? qt.customerPrice : undefined,
+                          isTaxInclusive: true,
+                          status: 'PENDING',
+                          requiresCustomerApproval: false,
+                          isCustomerApproved: true,
+                          approvalStatus: 'APPROVED',
+                          isContractBasis: qt.isContractBasis,
+                          contractorPayout: 0
+                        };
+                        updateJobCard(card.id, (prev) => ({
+                          ...prev,
+                          tasks: [...prev.tasks, newTask]
+                        }));
+                      }}
+                    />
+                  )}
+
                   {/* Single Unified AR Vehicle Body Inspection Chart at the top of Paint / Denting Jobs */}
                   {(isManagerOrHigher || card.tasks.some(t => (t.category === 'PAINT' || t.category === 'DENTING') && (t.panelKey || matchTaskToPanelDef(t)))) && (
                     <div className="bg-slate-950/60 rounded-2xl border border-slate-800/80 p-4 space-y-3 animate-in fade-in duration-200">
@@ -2103,6 +2139,7 @@ export function JobCardDetailView({
         onClose={() => setShowAddTask(false)}
         employees={employees}
         vendors={vendors}
+        isCars24={Boolean(card.isCars24)}
         onAddJob={(newCustomJob) => {
           const newTask: JobTask = {
             id: `task-add-${Date.now()}`,

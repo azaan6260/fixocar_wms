@@ -299,6 +299,7 @@ export interface TaskPartItem {
   addedAt: string;
   hsnCode?: string;
   gstRate?: number;
+  isTaxInclusive?: boolean;
 }
 
 export type RequisitionStatus = 
@@ -364,6 +365,8 @@ export interface TaskRequisition {
   isTaxInclusive?: boolean;
   photoUrl?: string;
   videoUrl?: string;
+  concernId?: string;
+  approvalRoute?: 'CUSTOMER' | 'MANAGER_CARS24';
   proposedTasks?: ProposedAdditionalTask[];
 }
 

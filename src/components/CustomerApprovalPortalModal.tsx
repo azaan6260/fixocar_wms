@@ -27,6 +27,9 @@ export function CustomerApprovalPortalModal({
   const pendingApprovals = tasks.filter(
     t => t.requiresCustomerApproval || t.isAdditionalWork || t.status === 'ON_HOLD'
   );
+  const undecidedCount = pendingApprovals.filter(
+    t => t.approvalStatus !== 'APPROVED' && t.approvalStatus !== 'REJECTED' && t.isCustomerApproved === undefined
+  ).length;
 
   const handleToggle = (taskId: string, approved: boolean) => {
     respondToCustomerApproval(card.id, taskId, approved);
@@ -45,6 +48,27 @@ export function CustomerApprovalPortalModal({
     );
   };
 
+  const handleApproveAll = () => {
+    pendingApprovals.forEach((item) => {
+      if (item.approvalStatus !== 'APPROVED' && item.isCustomerApproved !== true) {
+        respondToCustomerApproval(card.id, item.id, true);
+      }
+    });
+    setTasks(prev =>
+      prev.map(t =>
+        pendingApprovals.some(p => p.id === t.id)
+          ? {
+              ...t,
+              requiresCustomerApproval: false,
+              isCustomerApproved: true,
+              approvalStatus: 'APPROVED',
+              status: t.status === 'COMPLETED' ? 'COMPLETED' : 'PENDING'
+            }
+          : t
+      )
+    );
+  };
+
   const totalApprovedPrice = tasks
     .filter(t => t.isCustomerApproved !== false && t.approvalStatus !== 'REJECTED')
     .reduce((sum, t) => sum + (t.customerPrice || 0), 0);
@@ -54,7 +78,7 @@ export function CustomerApprovalPortalModal({
       <div className="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 w-full max-w-2xl shadow-2xl overflow-hidden my-8">
         
         {/* Customer Portal Header */}
-        <div className="p-6 bg-gradient-to-r from-slate-950 via-blue-950 to-slate-950 text-white border-b border-blue-900/40">
+        <div className="p-6 bg-slate-950 text-white border-b border-slate-800">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <span className="px-3 py-1 rounded-full bg-blue-500/20 text-blue-400 font-mono text-xs font-black border border-blue-500/30 tracking-wider">
@@ -67,7 +91,7 @@ export function CustomerApprovalPortalModal({
             </div>
             <button
               onClick={onClose}
-              className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white"
+              className="p-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -99,19 +123,43 @@ export function CustomerApprovalPortalModal({
         {/* Content */}
         <div className="p-6 space-y-6">
           
-          <div className="p-4 rounded-xl bg-blue-950/40 border border-blue-500/30 text-blue-200 text-xs space-y-1">
-            <div className="font-bold flex items-center gap-1.5 text-blue-400">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              Additional Work Approval Requested
+          {card.isCars24 ? (
+            <div className="p-4 rounded-xl bg-orange-500/10 border border-orange-500/30 text-orange-800 dark:text-orange-200 text-xs space-y-1">
+              <div className="font-bold flex items-center gap-1.5 text-orange-600 dark:text-orange-400">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                Cars24 Fleet Vehicle — Manager Approval Only
+              </div>
+              <p className="opacity-90">
+                Additional work requests for Cars24 vehicles are approved directly by the Workshop Manager without waiting for retail customer confirmation.
+              </p>
             </div>
-            <p className="text-slate-300">
-              During disassembly inspection, our master mechanics identified additional maintenance recommendations. Approving an item automatically allots the task to the mechanic and notifies them with sound to proceed.
-            </p>
-          </div>
+          ) : (
+            <div className="p-4 rounded-xl bg-blue-500/10 border border-blue-500/25 text-blue-900 dark:text-blue-200 text-xs space-y-1">
+              <div className="font-bold flex items-center gap-1.5 text-blue-600 dark:text-blue-400">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                Additional Work Approval Requested
+              </div>
+              <p className="text-slate-700 dark:text-slate-300">
+                During disassembly inspection, our mechanics found additional recommended work. Approving an item automatically allots it to the mechanic and notifies them to proceed.
+              </p>
+            </div>
+          )}
 
           {/* Pending Approval Items */}
           <div className="space-y-3">
-            <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">Discovered Items Awaiting Decision</h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100">Discovered Items Awaiting Decision</h3>
+              {!card.isCars24 && undecidedCount >= 2 && (
+                <button
+                  type="button"
+                  onClick={handleApproveAll}
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Approve All ({undecidedCount})</span>
+                </button>
+              )}
+            </div>
 
             {pendingApprovals.length === 0 ? (
               <p className="text-xs text-slate-500 text-center py-6">No additional work items awaiting approval on this vehicle.</p>
