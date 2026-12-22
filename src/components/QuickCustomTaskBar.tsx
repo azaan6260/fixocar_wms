@@ -107,7 +107,7 @@ export function QuickCustomTaskBar({
               : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
           }`}
         >
-          {isCars24 ? 'Cars24 Rate' : 'Retail Rate'} · Total ₹{totalVal.toLocaleString('en-IN')}
+          {isCars24 ? 'Cars24' : 'Retail'} · Total ₹{totalVal.toLocaleString('en-IN')} (incl. GST)
         </span>
       </div>
 
@@ -141,8 +141,9 @@ export function QuickCustomTaskBar({
             value={partPrice}
             onChange={(e) => setPartPrice(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Part ₹"
-            aria-label="Part price"
+            placeholder="Part ₹*"
+            title="Part price inclusive of GST"
+            aria-label="Part price inclusive of GST"
             className="w-full px-2 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
           />
           <input
@@ -151,8 +152,9 @@ export function QuickCustomTaskBar({
             value={labourPrice}
             onChange={(e) => setLabourPrice(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder="Labour ₹"
-            aria-label="Labour price"
+            placeholder="Labour ₹*"
+            title="Labour price inclusive of GST"
+            aria-label="Labour price inclusive of GST"
             className="w-full px-2 py-2 text-xs font-mono font-bold rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-white"
           />
         </div>

@@ -305,20 +305,21 @@ export function HeaderNav({
       .slice(0, 6);
   }, [headerSearch, jobCards]);
 
-  // Core Workflow Pipeline Tabs (Always visible on primary bar)
+  // Core Workflow Pipeline Tabs (clean, logical order matching the 6-stage flow)
   const primaryTabs = [
-    { id: 'dashboard', label: t('nav.dashboard'), icon: LayoutDashboard, badge: 0 },
-    { id: 'ai-agent', label: 'AI Co-Pilot', icon: Bot, badge: 0, badgeColor: 'bg-indigo-600 text-white' },
-    { id: 'gate-pass', label: 'Gate Entry', icon: LogIn, badge: pendingGateCheckInsCount, badgeColor: 'bg-amber-500 text-slate-950' },
-    { id: 'job-cards', label: t('nav.jobCards'), icon: FileText, badge: activeJobCardsCount, badgeColor: 'bg-blue-500 text-white' },
-    { id: 'status-pipeline', label: 'Pipeline Board', icon: Layers, badge: 0 },
-    { id: 'daily-huddle', label: 'Daily Huddle', icon: Flame, badge: urgentHuddleCount, badgeColor: 'bg-rose-500 text-white' },
-    { id: 'role-workspace', label: t('nav.myRoleTasks'), icon: UserCheck, badge: 0 },
-    { id: 'invoices', label: 'GST Billing', icon: Receipt, badge: 0 },
+    { id: 'dashboard', label: 'Home', icon: LayoutDashboard, badge: 0 },
+    { id: 'gate-pass', label: 'Check-In', icon: LogIn, badge: pendingGateCheckInsCount, badgeColor: 'bg-amber-500 text-slate-950' },
+    { id: 'job-cards', label: 'Work Orders', icon: FileText, badge: pendingApprovals || activeJobCardsCount, badgeColor: pendingApprovals > 0 ? 'bg-orange-600 text-white' : 'bg-blue-600 text-white' },
+    { id: 'status-pipeline', label: 'Board', icon: Layers, badge: 0 },
+    { id: 'role-workspace', label: 'My Work', icon: UserCheck, badge: 0 },
+    { id: 'invoices', label: 'Billing', icon: Receipt, badge: 0 },
+    { id: 'employees', label: 'Team', icon: Users, badge: 0 },
   ].filter(item => isTabAllowedForRole(currentRole, item.id));
 
   // Secondary Operations & Parts Modules
   const operationsModules = [
+    { id: 'daily-huddle', label: 'Daily Huddle', desc: 'Urgent jobs & daily workshop standup', icon: Flame },
+    { id: 'ai-agent', label: 'AI Co-Pilot', desc: 'Workshop assistant & quick answers', icon: Bot },
     { id: 'part-basket', label: 'Part Order Basket', desc: 'Approve & order technician spare parts', icon: ShoppingBag },
     { id: 'inventory', label: 'Parts & Inventory', desc: 'Stock levels, SKUs & consumption logs', icon: Boxes },
     { id: 'outsourced-jobs', label: 'Outsourced Sublet Jobs', desc: 'Lathe, machine shop & external vendor jobs', icon: ExternalLink },
@@ -330,9 +331,8 @@ export function HeaderNav({
   const adminModules = [
     { id: 'accounting-expenses', label: 'Accounting & Expenses', desc: 'P&L ledger, workshop expenses & cashflow', icon: Wallet },
     { id: 'contractor-payouts', label: 'Contractor Payouts', desc: 'Painter, denter & contract labor settlements', icon: DollarSign },
-    { id: 'employees', label: t('nav.employees'), desc: 'Staff roles, logins, attendance & payroll', icon: Users },
     { id: 'vendors', label: t('nav.vendors'), desc: 'Sublet vendors, suppliers & PO ledgers', icon: Building2 },
-    { id: 'standard-jobs', label: 'Standard Jobs Library', desc: 'Fixed rate catalog for panels & services', icon: Zap },
+    { id: 'standard-jobs', label: 'Standard Jobs Library', desc: 'Fixed rate catalog (GST-inclusive rates)', icon: Zap },
     { id: 'car-models', label: 'Car Models & Variants', desc: 'Vehicle master database & fuel types', icon: Car },
     { id: 'workshops', label: 'Cities & Workshops', desc: 'Multi-branch workshop hubs & Cars24 tie-ups', icon: MapPin },
     { id: 'customer-portal', label: t('nav.customerPortal'), desc: 'Live customer approval & tracking portal', icon: Sparkles },
