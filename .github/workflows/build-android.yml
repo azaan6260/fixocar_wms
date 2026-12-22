@@ -28,7 +28,15 @@ jobs:
         run: npm install --legacy-peer-deps
 
       - name: Build Web Application
-        run: npm run build
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL || secrets.SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ secrets.VITE_SUPABASE_PUBLISHABLE_KEY || secrets.SUPABASE_PUBLISHABLE_KEY }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY || secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$VITE_SUPABASE_URL" ] || { [ -z "$VITE_SUPABASE_PUBLISHABLE_KEY" ] && [ -z "$VITE_SUPABASE_ANON_KEY" ]; }; then
+            echo "::warning::Missing GitHub Actions secrets (VITE_SUPABASE_URL and VITE_SUPABASE_PUBLISHABLE_KEY). The built APK will start disconnected from Supabase."
+          fi
+          npm run build
 
       - name: Initialize Android Native Project
         run: |

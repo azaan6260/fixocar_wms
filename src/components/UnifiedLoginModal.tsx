@@ -1,12 +1,13 @@
 import React, { useState, useEffect } from 'react';
 import { 
-  X, Lock, Mail, User, ShieldCheck, Wrench, AlertCircle, ArrowRight, Phone, MapPin, Building2, Fingerprint, ScanFace, Smartphone, CheckCircle2
+  X, Lock, Mail, User, ShieldCheck, Wrench, AlertCircle, ArrowRight, Phone, MapPin, Building2, Fingerprint, ScanFace, Smartphone, CheckCircle2, Database
 } from 'lucide-react';
 import { AuthUser } from '../types';
 import { authenticateUser, saveAuthUser, getCities, getEmployees, saveEmployees } from '../lib/storage';
 import { authenticateViaSupabase, fetchServerSupabaseConfig, getStoredSupabaseConfig } from '../lib/supabaseClient';
 import { syncFromSupabase } from '../lib/syncService';
 import { getApiUrl } from '../lib/mobileBridge';
+import { SupabaseSettingsModal } from './SupabaseSettingsModal';
 import { 
   getSavedBiometricBinding, 
   authenticateWithBiometrics, 
@@ -43,6 +44,8 @@ export const UnifiedLoginModal: React.FC<UnifiedLoginModalProps> = ({
   const [isLoading, setIsLoading] = useState(false);
   const [syncStatus, setSyncStatus] = useState<string | null>(null);
   const [isBiometricScanning, setIsBiometricScanning] = useState(false);
+  const [showDbSettings, setShowDbSettings] = useState(false);
+  const [isSupabaseConnected, setIsSupabaseConnected] = useState(() => getStoredSupabaseConfig().isConfigured);
   const [savedBinding, setSavedBinding] = useState<BiometricBinding | null>(null);
   const [biometricNotice, setBiometricNotice] = useState<string | null>(null);
   const [postLoginUser, setPostLoginUser] = useState<AuthUser | null>(null);
@@ -415,6 +418,27 @@ export const UnifiedLoginModal: React.FC<UnifiedLoginModalProps> = ({
 
         {/* Form Body */}
         <div className="p-6 space-y-4">
+          {!isSupabaseConnected && (
+            <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2 min-w-0">
+                <Database className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
+                <div>
+                  <p className="font-bold text-amber-300">Database Not Connected</p>
+                  <p className="text-[11px] text-amber-100/80">
+                    Connect Supabase URL & publishable key to sign in.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDbSettings(true)}
+                className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] shrink-0 cursor-pointer"
+              >
+                Connect
+              </button>
+            </div>
+          )}
+
           {error && (
             <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
@@ -632,17 +656,32 @@ export const UnifiedLoginModal: React.FC<UnifiedLoginModalProps> = ({
       </div>
   );
 
+  const dbSettingsModal = (
+    <SupabaseSettingsModal
+      isOpen={showDbSettings}
+      onClose={() => {
+        setShowDbSettings(false);
+        setIsSupabaseConnected(getStoredSupabaseConfig().isConfigured);
+        setError(null);
+      }}
+    />
+  );
+
   if (isEmbedded) {
     return (
       <div className="w-full">
         {modalContent}
+        {dbSettingsModal}
       </div>
     );
   }
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
-      {modalContent}
-    </div>
+    <>
+      <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fadeIn">
+        {modalContent}
+      </div>
+      {dbSettingsModal}
+    </>
   );
 };
