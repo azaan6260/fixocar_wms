@@ -2165,14 +2165,13 @@ export async function checkAuthServiceConnection(): Promise<AuthDiagnosticReport
   const localConfig = getStoredSupabaseConfig();
 
   const supabaseUrl = serverConfig?.supabaseUrl || localConfig.supabaseUrl || null;
-  const supabaseAnonKey = serverConfig?.supabaseAnonKey || localConfig.supabaseAnonKey || '';
-  const supabaseServiceKey = serverConfig?.supabaseServiceKey || localConfig.supabaseServiceKey || '';
+  const hasServiceRoleKey = Boolean(serverConfig?.hasServerServiceKey);
 
   details.push(`[${timestamp}] Starting Supabase Authentication Service Diagnostic...`);
 
   if (!supabaseUrl) {
     details.push('❌ Supabase URL is missing or not configured.');
-    recommendations.push('Configure your Supabase Project URL in the Database Settings modal.');
+    recommendations.push('Configure your Supabase Project URL via VITE_SUPABASE_URL or Database Settings.');
 
     const report: AuthDiagnosticReport = {
       timestamp,
@@ -2193,104 +2192,51 @@ export async function checkAuthServiceConnection(): Promise<AuthDiagnosticReport
 
   details.push(`✅ Supabase Endpoint URL: ${supabaseUrl}`);
 
-  // Helper to parse JWT role
-  const parseJwtRole = (key: string): 'service_role' | 'anon' | 'unknown' | 'none' => {
-    if (!key) return 'none';
-    try {
-      const parts = key.trim().split('.');
-      if (parts.length === 3) {
-        const payload = JSON.parse(atob(parts[1].replace(/-/g, '+').replace(/_/g, '/')));
-        if (payload.role === 'service_role') return 'service_role';
-        if (payload.role === 'anon') return 'anon';
-      }
-    } catch {
-      return 'unknown';
-    }
-    return 'unknown';
-  };
-
-  const serviceKeyRole = parseJwtRole(supabaseServiceKey);
-  const hasServiceRoleKey = Boolean(supabaseServiceKey && supabaseServiceKey.length > 20);
-
+  const serviceKeyRole: 'service_role' | 'anon' | 'unknown' | 'none' = hasServiceRoleKey ? 'service_role' : 'none';
   if (!hasServiceRoleKey) {
-    details.push('⚠️ Service Role Key is missing. Standard anon key cannot manage auth.users directly.');
-    recommendations.push('Paste your secret service_role key into Database Settings to grant auth.users write permissions.');
-  } else if (serviceKeyRole === 'anon') {
-    details.push('❌ Misconfiguration: You pasted the public "anon" key into the Service Role Key field!');
-    recommendations.push('Replace the key in the Service Role Key field with your secret "service_role" key from Supabase Project Settings -> API.');
-  } else if (serviceKeyRole === 'service_role') {
-    details.push('✅ Valid JWT "service_role" key detected.');
+    details.push('⚠️ Server-side SUPABASE_SERVICE_ROLE_KEY is not configured. Admin auth.users operations are disabled.');
+    recommendations.push('Set SUPABASE_SERVICE_ROLE_KEY on the backend server environment (never in browser code).');
   } else {
-    details.push(`ℹ️ Service Key detected (JWT role: ${serviceKeyRole}).`);
+    details.push('✅ Backend server reports SUPABASE_SERVICE_ROLE_KEY is configured.');
   }
 
   let authServiceAvailable = false;
   let canWriteToAuthUsers = false;
   let userCountInAuthUsers: number | null = null;
 
-  // 2. Test server-side diagnostic endpoint
+  // 2. Test server-side diagnostic endpoint (uses server env credentials only)
   try {
     const res = await fetch('/api/supabase/admin/diagnose-sync', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        supabaseUrl,
-        supabaseServiceKey,
-        supabaseAnonKey
-      })
+      body: JSON.stringify({})
     });
 
     if (res.ok) {
       const data = await res.json().catch(() => null);
       if (data && (data.success || data.isConfigured)) {
         authServiceAvailable = true;
-        details.push('✅ Connection test to Supabase API successful.');
+        canWriteToAuthUsers = Boolean(data.canQueryAuthUsers);
+        if (typeof data.authUsersCount === 'number') {
+          userCountInAuthUsers = data.authUsersCount;
+        }
+        details.push('✅ Connection test to server Supabase API successful.');
       }
+      if (Array.isArray(data?.warnings)) {
+        details.push(...data.warnings.map((w: string) => `⚠️ ${w}`));
+      }
+      if (Array.isArray(data?.recommendations)) {
+        recommendations.push(...data.recommendations);
+      }
+    } else {
+      details.push(`⚠️ Backend diagnostic endpoint returned HTTP ${res.status}.`);
     }
   } catch (err: any) {
     details.push(`⚠️ Backend diagnostic check failed: ${err.message}`);
   }
 
-  // 3. Test direct client Auth Admin API permissions (to verify writing to auth.users)
-  const keyToUseForAdmin = serviceKeyRole === 'service_role' ? supabaseServiceKey : (supabaseServiceKey || supabaseAnonKey);
-  if (keyToUseForAdmin && supabaseUrl) {
-    try {
-      const adminClient = createClient(supabaseUrl, keyToUseForAdmin, {
-        auth: { autoRefreshToken: false, persistSession: false }
-      });
-
-      if (adminClient.auth?.admin) {
-        const { data: userList, error: listErr } = await adminClient.auth.admin.listUsers();
-
-        if (!listErr && userList) {
-          authServiceAvailable = true;
-          canWriteToAuthUsers = serviceKeyRole === 'service_role' || serviceKeyRole === 'unknown';
-          userCountInAuthUsers = userList.users ? userList.users.length : 0;
-
-          details.push(`✅ Auth Admin Service is ONLINE and accessible.`);
-          if (canWriteToAuthUsers) {
-            details.push(`✅ Service Role Key PERMISSION GRANTED: Sufficient permissions verified to create, update, and write to 'auth.users' table.`);
-            details.push(`📊 Current registered accounts in 'auth.users': ${userCountInAuthUsers}`);
-          } else {
-            details.push(`⚠️ Auth listing succeeded but key is not a service_role key. Write operations to auth.users may fail.`);
-          }
-        } else if (listErr) {
-          if (listErr.message?.includes('JWT') || listErr.message?.includes('apiKey') || listErr.status === 401) {
-            details.push(`❌ Service Role Key Permission DENIED: ${listErr.message}`);
-            recommendations.push('The provided Service Role Key is invalid or unauthorized. Copy the secret service_role key from Supabase Project Settings -> API.');
-          } else {
-            details.push(`❌ Auth Service query failed: ${listErr.message}`);
-            recommendations.push(`Check Supabase Auth service status and permissions: ${listErr.message}`);
-          }
-        }
-      }
-    } catch (adminErr: any) {
-      details.push(`❌ Exception testing Auth Admin API: ${adminErr.message}`);
-    }
-  }
-
   if (!canWriteToAuthUsers && recommendations.length === 0) {
-    recommendations.push('Ensure the service_role key is configured and that Email Auth is enabled in Supabase Dashboard.');
+    recommendations.push('Ensure SUPABASE_SERVICE_ROLE_KEY is configured on the server and Email Auth is enabled in Supabase Dashboard.');
   }
 
   const report: AuthDiagnosticReport = {

@@ -39,7 +39,6 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
   const config = getStoredSupabaseConfig();
   const [url, setUrl] = useState(config.supabaseUrl);
   const [anonKey, setAnonKey] = useState(config.supabaseAnonKey);
-  const [serviceKey, setServiceKey] = useState(config.supabaseServiceKey || '');
   const [apiServerUrl, setApiServerUrl] = useState(() => {
     return localStorage.getItem('autocraft_api_server_url') || '';
   });
@@ -55,18 +54,18 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    saveSupabaseConfig(url, anonKey, serviceKey);
+    saveSupabaseConfig(url, anonKey);
     if (apiServerUrl.trim()) {
       localStorage.setItem('autocraft_api_server_url', apiServerUrl.trim());
     } else {
       localStorage.removeItem('autocraft_api_server_url');
     }
-    alert('Credentials and API Server settings saved successfully!');
+    alert('Public Supabase URL, Anon Key, and API Server settings saved successfully!');
     onClose();
   };
 
   const handleRunDiagnostics = async () => {
-    saveSupabaseConfig(url, anonKey, serviceKey);
+    saveSupabaseConfig(url, anonKey);
     setIsDiagnosing(true);
     try {
       const staff = getEmployees();
@@ -80,7 +79,7 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
   };
 
   const handleBulkSync = async () => {
-    await saveSupabaseConfig(url, anonKey, serviceKey);
+    await saveSupabaseConfig(url, anonKey);
     setIsSyncingAll(true);
     setSyncResult(null);
     setSyncLogs([]);
@@ -92,7 +91,7 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
       
       let summary = `Database (public.employees): ${res.dbSynced}/${res.total} | Auth (auth.users): ${res.authSynced}/${res.total}`;
       if (res.authSynced === 0) {
-        summary += ` (Paste your 'service_role' key above to populate Authentication -> Users)`;
+        summary += ` (Set SUPABASE_SERVICE_ROLE_KEY on the backend server to populate Authentication -> Users)`;
       }
       setSyncResult(summary);
       if (res.messages && res.messages.length > 0) {
@@ -212,20 +211,13 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
                 />
               </div>
 
-              <div>
-                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1 flex items-center justify-between">
-                  <span>Supabase Service Role Key (SUPABASE_SERVICE_ROLE_KEY) - Required for Auth</span>
-                  <span className="text-[10px] text-emerald-500 font-normal">Populates Auth -&gt; Users</span>
-                </label>
-                <input
-                  type="password"
-                  value={serviceKey}
-                  onChange={(e) => setServiceKey(e.target.value)}
-                  placeholder="eyJhY2... (Service Role secret key to populate Auth -> Users panel)"
-                  className="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono"
-                />
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                  Find this in <strong>Supabase Dashboard -&gt; Project Settings -&gt; API -&gt; Project API keys -&gt; service_role (secret)</strong>.
+              <div className="p-3.5 rounded-xl bg-indigo-500/10 border border-indigo-500/30 text-indigo-900 dark:text-indigo-200 text-[11px] space-y-1">
+                <p className="font-bold flex items-center gap-1.5 text-indigo-800 dark:text-indigo-300">
+                  <ShieldAlert className="w-4 h-4 shrink-0" />
+                  <span>Service Role Key Is Server-Only</span>
+                </p>
+                <p className="text-slate-700 dark:text-slate-300">
+                  For security, <code className="font-mono bg-slate-200 dark:bg-slate-800 px-1 rounded">SUPABASE_SERVICE_ROLE_KEY</code> is never stored in or entered through the browser. Configure it only as a backend server environment variable.
                 </p>
               </div>
 
@@ -253,9 +245,9 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
                   <span>How to see users in your Supabase Dashboard:</span>
                 </div>
                 <ol className="list-decimal list-inside space-y-1 text-slate-700 dark:text-slate-300">
-                  <li>Switch to the <strong>SQL Migration Schema Script</strong> tab above, copy the SQL code, and run it in your <strong>Supabase SQL Editor</strong> to create the <code className="font-mono bg-slate-200 dark:bg-slate-800 px-1 rounded">public.employees</code> table.</li>
-                  <li>Provide your <strong>Supabase Service Role Key</strong> above (from Supabase Settings -&gt; API) so users show up in the <strong>Auth -&gt; Users</strong> tab.</li>
-                  <li>Click the button below to push all current staff accounts to Supabase:</li>
+                  <li>Switch to the <strong>SQL Migration Schema Script</strong> tab above, copy the SQL code, and run it in your <strong>Supabase SQL Editor</strong> to create the <code className="font-mono bg-slate-200 dark:bg-slate-800 px-1 rounded">public.employees</code> table and RLS policies.</li>
+                  <li>Set <strong>SUPABASE_SERVICE_ROLE_KEY</strong> in your backend server environment (never in the browser) so the server can manage <strong>Auth -&gt; Users</strong>.</li>
+                  <li>Click the button below to push all current staff accounts via the backend server:</li>
                 </ol>
 
                 <div className="pt-2 flex items-center justify-between gap-3">

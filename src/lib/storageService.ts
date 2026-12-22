@@ -351,10 +351,13 @@ export function getPublicAttachmentUrl(
     if (data?.publicUrl) return data.publicUrl;
   }
 
-  // Construct standard Supabase public storage URL
-  const baseUrl = (typeof window !== 'undefined' && (window as any).__SUPABASE_URL) ||
-    'https://bacclguxbbdmbutnoylw.supabase.co';
-  return `${baseUrl}/storage/v1/object/public/${bucket}/${storagePath}`;
+  // Construct standard Supabase public storage URL from configured project URL
+  const baseUrl =
+    (typeof window !== 'undefined' && (window as any).__SUPABASE_URL) ||
+    (import.meta as any).env?.VITE_SUPABASE_URL ||
+    '';
+  if (!baseUrl) return '';
+  return `${baseUrl.replace(/\/+$/, '')}/storage/v1/object/public/${bucket}/${storagePath}`;
 }
 
 /**

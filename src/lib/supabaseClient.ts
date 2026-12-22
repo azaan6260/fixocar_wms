@@ -43,27 +43,30 @@ const localStorage = localStorageSafe;
 
 const STORAGE_KEY_URL = 'autocraft_supabase_url';
 const STORAGE_KEY_ANON = 'autocraft_supabase_anon_key';
-const STORAGE_KEY_SERVICE_ROLE = 'autocraft_supabase_service_role_key';
 
-const DEFAULT_SUPABASE_URL = 'https://bacclguxbbdmbutnoylw.supabase.co';
-const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhY2NsZ3V4YmJkbWJ1dG5veWx3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODUwNzMzMTYsImV4cCI6MjEwMDY0OTMxNn0.AMmwCOtCZ9hV75RL_-o4W5VODyl-uxqhXV3BB8NwvFI';
-const DEFAULT_SUPABASE_SERVICE_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJhY2NsZ3V4YmJkbWJ1dG5veWx3Iiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc4NTA3MzMxNiwiZXhwIjoyMTAwNjQ5MzE2fQ.EXIPEzzxKfLZ_pGUGmiix1uGHLFtKW-74ZK9VJ7eO0k';
+// Clean up any legacy service_role key previously stored in browser localStorage
+if (typeof window !== 'undefined') {
+  try {
+    window.localStorage.removeItem('autocraft_supabase_service_role_key');
+  } catch {
+    // ignore storage access errors
+  }
+}
 
 export function getStoredSupabaseConfig() {
   const metaEnv = (import.meta as any).env || {};
   const envUrl = metaEnv.VITE_SUPABASE_URL || '';
   const envAnon = metaEnv.VITE_SUPABASE_ANON_KEY || metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY || '';
-  const envServiceKey = metaEnv.VITE_SUPABASE_SERVICE_ROLE_KEY || '';
-  
-  const savedUrl = localStorage.getItem(STORAGE_KEY_URL) || envUrl || DEFAULT_SUPABASE_URL;
-  const savedAnon = localStorage.getItem(STORAGE_KEY_ANON) || envAnon || DEFAULT_SUPABASE_ANON_KEY;
-  const savedService = localStorage.getItem(STORAGE_KEY_SERVICE_ROLE) || envServiceKey || DEFAULT_SUPABASE_SERVICE_KEY;
+
+  const savedUrl = (localStorage.getItem(STORAGE_KEY_URL) || envUrl || '').trim();
+  const savedAnon = (localStorage.getItem(STORAGE_KEY_ANON) || envAnon || '').trim();
 
   return {
     supabaseUrl: savedUrl,
     supabaseAnonKey: savedAnon,
-    supabaseServiceKey: savedService,
-    isConfigured: Boolean(savedUrl && (savedAnon || savedService))
+    // Browser clients must never hold or transmit a service_role key
+    supabaseServiceKey: '',
+    isConfigured: Boolean(savedUrl && savedAnon)
   };
 }
 
@@ -120,7 +123,7 @@ export function getSupabaseClient(): SupabaseClient | null {
 
   if (!supabaseInstance) {
     try {
-      supabaseInstance = createClient(config.supabaseUrl, config.supabaseServiceKey || config.supabaseAnonKey, {
+      supabaseInstance = createClient(config.supabaseUrl, config.supabaseAnonKey, {
         global: {
           fetch: customFetch
         }
@@ -137,7 +140,7 @@ export async function fetchServerSupabaseConfig(): Promise<{
   configured: boolean;
   supabaseUrl: string;
   supabaseAnonKey: string;
-  supabaseServiceKey: string;
+  hasServerServiceKey?: boolean;
 }> {
   try {
     const res = await fetch(getApiUrl(`/api/supabase/config?_t=${Date.now()}`), {
@@ -149,57 +152,48 @@ export async function fetchServerSupabaseConfig(): Promise<{
     });
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      if (data && data.configured && data.supabaseUrl) {
+      if (data && data.configured && data.supabaseUrl && data.supabaseAnonKey) {
         localStorage.setItem(STORAGE_KEY_URL, data.supabaseUrl.trim());
-        if (data.supabaseAnonKey) localStorage.setItem(STORAGE_KEY_ANON, data.supabaseAnonKey.trim());
-        if (data.supabaseServiceKey) localStorage.setItem(STORAGE_KEY_SERVICE_ROLE, data.supabaseServiceKey.trim());
+        localStorage.setItem(STORAGE_KEY_ANON, data.supabaseAnonKey.trim());
         supabaseInstance = null;
-        return data;
-      } else {
-        // Self-healing: if the server is unconfigured, but the client HAS a config stored locally,
-        // proactively push the client's configuration to the server to heal the server-side context!
-        const localConfig = getStoredSupabaseConfig();
-        if (localConfig.isConfigured && localConfig.supabaseUrl) {
-          console.log('[SUPABASE_CLIENT] Server config is missing. Proactively restoring server-side credentials from client localStorage.');
-          await saveSupabaseConfig(localConfig.supabaseUrl, localConfig.supabaseAnonKey, localConfig.supabaseServiceKey);
-          return {
-            configured: true,
-            supabaseUrl: localConfig.supabaseUrl,
-            supabaseAnonKey: localConfig.supabaseAnonKey,
-            supabaseServiceKey: localConfig.supabaseServiceKey
-          };
-        }
+        return {
+          configured: true,
+          supabaseUrl: data.supabaseUrl.trim(),
+          supabaseAnonKey: data.supabaseAnonKey.trim(),
+          hasServerServiceKey: Boolean(data.hasServerServiceKey)
+        };
       }
     }
   } catch (err) {
     console.warn('Could not fetch server Supabase config:', err);
   }
-  return getStoredSupabaseConfig() as any;
+  const local = getStoredSupabaseConfig();
+  return {
+    configured: local.isConfigured,
+    supabaseUrl: local.supabaseUrl,
+    supabaseAnonKey: local.supabaseAnonKey,
+    hasServerServiceKey: false
+  };
 }
 
-export async function saveSupabaseConfig(url: string, anonKey: string, serviceKey?: string) {
+export async function saveSupabaseConfig(url: string, anonKey: string, _serviceKey?: string) {
   const cleanUrl = url.trim();
   const cleanAnon = anonKey.trim();
-  const cleanService = serviceKey ? serviceKey.trim() : '';
 
   localStorage.setItem(STORAGE_KEY_URL, cleanUrl);
   localStorage.setItem(STORAGE_KEY_ANON, cleanAnon);
-  if (cleanService) {
-    localStorage.setItem(STORAGE_KEY_SERVICE_ROLE, cleanService);
-  } else {
-    localStorage.removeItem(STORAGE_KEY_SERVICE_ROLE);
-  }
+  localStorage.removeItem('autocraft_supabase_service_role_key');
   supabaseInstance = null; // reset instance so next get creates fresh client
 
-  // Sync to backend server globally so mobile & laptop share credentials
+  // Note: Server-side credentials (including SUPABASE_SERVICE_ROLE_KEY) are managed via server env vars.
+  // Only sync public URL/anon key if an admin server endpoint is explicitly configured.
   try {
     const res = await fetch(getApiUrl('/api/supabase/config'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         supabaseUrl: cleanUrl,
-        supabaseAnonKey: cleanAnon,
-        supabaseServiceKey: cleanService
+        supabaseAnonKey: cleanAnon
       })
     });
     if (res.ok) {
@@ -213,18 +207,8 @@ export async function saveSupabaseConfig(url: string, anonKey: string, serviceKe
 export function clearSupabaseConfig() {
   localStorage.removeItem(STORAGE_KEY_URL);
   localStorage.removeItem(STORAGE_KEY_ANON);
-  localStorage.removeItem(STORAGE_KEY_SERVICE_ROLE);
+  localStorage.removeItem('autocraft_supabase_service_role_key');
   supabaseInstance = null;
-
-  fetch(getApiUrl('/api/supabase/config'), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      supabaseUrl: '',
-      supabaseAnonKey: '',
-      supabaseServiceKey: ''
-    })
-  }).catch(err => console.warn('Failed to clear Supabase config on server:', err));
 }
 
 /**
@@ -290,16 +274,12 @@ export async function uploadBase64ToSupabaseStorage(
 export async function triggerPostSignUpHook(
   authUser: any
 ): Promise<{ success: boolean; employee?: Employee; message?: string }> {
-  const config = getStoredSupabaseConfig();
   try {
-    const res = await fetch('/api/supabase/auth/post-signup-hook', {
+    const res = await fetch(getApiUrl('/api/supabase/auth/post-signup-hook'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        user: authUser,
-        supabaseUrl: config.supabaseUrl,
-        supabaseServiceKey: config.supabaseServiceKey,
-        supabaseAnonKey: config.supabaseAnonKey
+        user: authUser
       })
     });
 
@@ -308,54 +288,7 @@ export async function triggerPostSignUpHook(
       if (data) return data;
     }
   } catch (err: any) {
-    console.warn('Post-signup hook API failed, falling back to client upsert:', err);
-  }
-
-  // Client-side fallback if server endpoint is unreachable
-  const client = getSupabaseClient();
-  if (client && authUser) {
-    const meta = authUser.user_metadata || {};
-    const email = (authUser.email || meta.email || `${authUser.id.slice(0, 8)}@workshop.fixocar.com`).toLowerCase().trim();
-    const empId = meta.employee_id || `emp-${authUser.id.replace(/-/g, '').slice(0, 8)}`;
-    const name = meta.name || meta.full_name || email.split('@')[0] || 'New Staff';
-
-    const empRecord: Employee = {
-      id: empId,
-      name,
-      role: meta.role || 'MECHANIC',
-      phone: meta.phone || '9820011223',
-      email,
-      specializedTeam: meta.specialized_team || 'General',
-      status: 'AVAILABLE',
-      activeJobsCount: 0,
-      avatarUrl: meta.avatar_url,
-      loginId: meta.login_id || email.split('@')[0],
-      password: meta.password_hash || 'password123',
-      baseSalary: meta.base_salary || 0,
-      employmentType: meta.employment_type || 'PAYROLL',
-      cityId: meta.city_id,
-      cityName: meta.city_name,
-      workshopId: meta.workshop_id,
-      workshopName: meta.workshop_name
-    };
-
-    try {
-      await client.from('employees').upsert({
-        id: empRecord.id,
-        name: empRecord.name,
-        role: empRecord.role,
-        phone: empRecord.phone,
-        email: empRecord.email,
-        specialized_team: empRecord.specializedTeam,
-        status: 'AVAILABLE',
-        login_id: empRecord.loginId,
-        employment_type: empRecord.employmentType,
-        updated_at: new Date().toISOString()
-      });
-      return { success: true, employee: empRecord, message: 'Pushed signed-up user into public.employees' };
-    } catch (e: any) {
-      console.warn('Client fallback post-signup upsert warning:', e);
-    }
+    console.warn('Post-signup hook API failed:', err);
   }
 
   return { success: false, message: 'Could not push signed-up user to employees table' };
@@ -373,17 +306,11 @@ export async function signUpAndSyncEmployee(
     cityName?: string;
   }
 ): Promise<{ success: boolean; user?: any; employee?: Employee; message?: string; error?: string }> {
-  const config = getStoredSupabaseConfig();
   try {
     const res = await fetch(getApiUrl('/api/supabase/auth/signup'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
-        supabaseUrl: config.supabaseUrl,
-        supabaseServiceKey: config.supabaseServiceKey,
-        supabaseAnonKey: config.supabaseAnonKey
-      })
+      body: JSON.stringify(payload)
     });
 
     if (res.ok) {
@@ -402,8 +329,7 @@ export async function syncEmployeeToSupabaseAuth(
   newPassword?: string,
   action: 'create' | 'update' | 'delete' = 'update'
 ): Promise<{ success: boolean; authSynced?: boolean; message?: string }> {
-  const config = getStoredSupabaseConfig();
-  
+  // Always delegate privileged Auth Admin operations to the backend server
   try {
     const res = await fetch(getApiUrl('/api/supabase/admin/sync-user'), {
       method: 'POST',
@@ -411,10 +337,7 @@ export async function syncEmployeeToSupabaseAuth(
       body: JSON.stringify({
         action,
         employee,
-        newPassword,
-        supabaseUrl: config.supabaseUrl,
-        supabaseServiceKey: config.supabaseServiceKey,
-        supabaseAnonKey: config.supabaseAnonKey
+        newPassword
       })
     });
 
@@ -432,163 +355,45 @@ export async function syncEmployeeToSupabaseAuth(
     console.warn('Server sync endpoint exception:', err);
   }
 
-  // Client-side fallback to sync public.employees table and Supabase Auth directly
-  let clientAuthSynced = false;
-  let authNote = '';
-
-  const hasServiceRoleKey = Boolean(config.supabaseServiceKey && config.supabaseServiceKey.length > 20);
-
-  if (config.supabaseUrl && hasServiceRoleKey) {
-    try {
-      const adminClient = createClient(config.supabaseUrl, config.supabaseServiceKey, {
-        auth: { autoRefreshToken: false, persistSession: false }
-      });
-
-      const email = (employee.email && employee.email.includes('@'))
-        ? employee.email.trim().toLowerCase()
-        : `${(employee.loginId || employee.id).toLowerCase()}@workshop.fixocar.com`;
-
-      const rawPassword = newPassword || employee.password || 'password123';
-      const formattedPassword = rawPassword.length < 6 ? rawPassword.padEnd(6, '0') : rawPassword;
-
-      if (action === 'delete') {
-        const { data: userList } = await adminClient.auth.admin.listUsers();
-        const existing = userList?.users?.find((u: any) => u.email === email);
-        if (existing) {
-          await adminClient.auth.admin.deleteUser(existing.id);
-          clientAuthSynced = true;
-          authNote = ' (Auth account deleted)';
-        }
-      } else {
-        const { data: userList } = await adminClient.auth.admin.listUsers();
-        const existing = userList?.users?.find((u: any) => u.email === email);
-
-        if (existing) {
-          const { error: updateErr } = await adminClient.auth.admin.updateUserById(existing.id, {
-            email,
-            password: formattedPassword,
-            user_metadata: {
-              name: employee.name,
-              role: employee.role,
-              login_id: employee.loginId || employee.id
-            }
-          });
-          if (!updateErr) {
-            clientAuthSynced = true;
-            authNote = ' (Auth account updated)';
-          }
-        } else {
-          const { error: createErr } = await adminClient.auth.admin.createUser({
-            email,
-            password: formattedPassword,
-            email_confirm: true,
-            user_metadata: {
-              name: employee.name,
-              role: employee.role,
-              login_id: employee.loginId || employee.id
-            }
-          });
-          if (!createErr) {
-            clientAuthSynced = true;
-            authNote = ' (Auth account created)';
-          }
-        }
-      }
-    } catch (adminErr: any) {
-      console.warn('Direct client Auth admin sync failed:', adminErr);
-    }
-  }
-
-  const client = getSupabaseClient();
-  if (client) {
-    try {
-      if (action === 'delete') {
-        await client.from('employees').delete().eq('id', employee.id);
-        return { success: true, authSynced: clientAuthSynced, message: `Deleted from public.employees${authNote}` };
-      }
-
-      const { error } = await client.from('employees').upsert({
-        id: employee.id,
-        name: employee.name,
-        role: employee.role,
-        phone: employee.phone,
-        email: employee.email,
-        specialized_team: employee.specializedTeam,
-        status: employee.status || 'AVAILABLE',
-        active_jobs_count: employee.activeJobsCount || 0,
-        avatar_url: employee.avatarUrl,
-        login_id: employee.loginId,
-        password_hash: newPassword || employee.password,
-        base_salary: employee.baseSalary || 0,
-        employment_type: employee.employmentType || 'PAYROLL',
-        city_id: employee.cityId,
-        city_name: employee.cityName,
-        workshop_id: employee.workshopId,
-        workshop_name: employee.workshopName,
-        updated_at: new Date().toISOString()
-      });
-
-      if (!error) {
-        return { success: true, authSynced: clientAuthSynced, message: `Saved to public.employees table${authNote}` };
-      }
-    } catch (clientErr: any) {
-      console.warn('Client Supabase upsert error:', clientErr);
-    }
-  }
-
-  return { success: false, authSynced: false, message: 'Failed to sync employee' };
+  return { success: false, authSynced: false, message: 'Failed to sync employee via backend server' };
 }
 
 /**
- * Authenticate directly against Supabase database or Auth
+ * Authenticate via backend server or Supabase Auth (no hardcoded passwords or plaintext table scans)
  */
 export async function authenticateViaSupabase(
   identifier: string,
   password?: string
 ): Promise<{ success: boolean; user?: AuthUser; error?: string }> {
-  if (!password) {
-    console.warn('[AUTH_TRACE] authenticateViaSupabase: Password is missing.');
+  if (!password || !password.trim()) {
     return { success: false, error: 'Password required' };
   }
-  
-  const config = getStoredSupabaseConfig();
-  console.log('[AUTH_TRACE] authenticateViaSupabase starting for:', identifier, 'with URL:', config.supabaseUrl ? 'CONFIGURED' : 'MISSING');
 
-  // Try server endpoint first
+  // Try server endpoint first (uses server-side env credentials only)
   try {
-    console.log('[AUTH_TRACE] Fetching /api/supabase/auth/login...');
-    const res = await fetch('/api/supabase/auth/login', {
+    const res = await fetch(getApiUrl('/api/supabase/auth/login'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         identifier,
-        password,
-        supabaseUrl: config.supabaseUrl,
-        supabaseServiceKey: config.supabaseServiceKey,
-        supabaseAnonKey: config.supabaseAnonKey
+        password
       })
     });
 
     if (res.ok) {
       const data = await res.json().catch(() => null);
-      console.log('[AUTH_TRACE] /api/supabase/auth/login response:', data);
       if (data && data.success && data.user) {
-        console.log('[AUTH_TRACE] Server authentication verified user:', data.user);
         return { success: true, user: data.user };
       }
       if (data && data.error) {
-        console.warn('[AUTH_TRACE] Server authentication failed with error:', data.error);
         return { success: false, error: data.error };
       }
-    } else {
-      console.warn('[AUTH_TRACE] Server auth endpoint returned HTTP status:', res.status);
     }
   } catch (err: any) {
-    console.warn('[AUTH_TRACE] Supabase login API fetch error, checking client direct connection:', err);
+    console.warn('[AUTH_TRACE] Supabase login API fetch error, checking client Supabase Auth:', err);
   }
 
-  // Client-side direct authentication fallback
-  console.log('[AUTH_TRACE] Running direct client-side Supabase authentication fallback...');
+  // Direct Supabase Auth sign-in fallback (strictly via Supabase Auth, never plaintext employees scan)
   const client = getSupabaseClient();
   if (client) {
     try {
@@ -596,95 +401,33 @@ export async function authenticateViaSupabase(
         ? identifier.trim().toLowerCase()
         : `${identifier.trim().toLowerCase()}@workshop.fixocar.com`;
 
-      const formattedPassword = password.length < 6 ? password.padEnd(6, '0') : password;
-
-      console.log('[AUTH_TRACE] Direct client sign-in attempt for email:', formattedEmail);
-      // Attempt Supabase Auth sign in directly with raw password, then formatted
-      let authUserRes = await client.auth.signInWithPassword({
+      const { data: authData, error: authErr } = await client.auth.signInWithPassword({
         email: formattedEmail,
-        password: password
+        password
       });
 
-      if (authUserRes.error && formattedPassword !== password) {
-        console.log('[AUTH_TRACE] Direct sign-in raw password failed, trying formatted password padding...');
-        authUserRes = await client.auth.signInWithPassword({
-          email: formattedEmail,
-          password: formattedPassword
-        });
-      }
-
-      if (!authUserRes.error && authUserRes.data.user) {
-        const metadata = authUserRes.data.user.user_metadata || {};
+      if (!authErr && authData.user) {
+        const appMeta = authData.user.app_metadata || {};
+        const userMeta = authData.user.user_metadata || {};
         const verifiedUser: AuthUser = {
-          id: authUserRes.data.user.id,
-          name: metadata.name || identifier,
-          loginId: metadata.login_id || identifier,
-          email: authUserRes.data.user.email || formattedEmail,
-          role: metadata.role || 'SUPER_ADMIN',
+          id: authData.user.id,
+          name: userMeta.name || identifier,
+          loginId: userMeta.login_id || identifier,
+          email: authData.user.email || formattedEmail,
+          // Authorization role must come from trusted app_metadata, never user-editable user_metadata
+          role: appMeta.role || 'MECHANIC',
           userType: 'EMPLOYEE'
         };
-        console.log('[AUTH_TRACE] Client direct Supabase Auth sign-in successful. Verified user:', verifiedUser);
-        return {
-          success: true,
-          user: verifiedUser
-        };
-      } else if (authUserRes.error) {
-        console.warn('[AUTH_TRACE] Direct client signInWithPassword failed:', authUserRes.error.message);
-      }
-
-      // Check public.employees table fallback
-      console.log('[AUTH_TRACE] Checking public.employees table directly for identifier:', identifier.toLowerCase());
-      const { data: empRows, error: empErr } = await client
-        .from('employees')
-        .select('*');
-
-      if (empErr) {
-        console.warn('[AUTH_TRACE] Direct query to public.employees error:', empErr.message);
-      }
-
-      const cleanIdLower = identifier.trim().toLowerCase();
-      const empData = empRows?.find((e: any) => 
-        (e.login_id && e.login_id.toLowerCase() === cleanIdLower) ||
-        (e.email && e.email.toLowerCase() === cleanIdLower) ||
-        (e.id && e.id.toLowerCase() === cleanIdLower) ||
-        (e.name && e.name.toLowerCase() === cleanIdLower) ||
-        (e.name && e.name.toLowerCase().includes(cleanIdLower)) ||
-        (e.phone && e.phone.replace(/\D/g, '') === cleanIdLower.replace(/\D/g, '') && cleanIdLower.replace(/\D/g, '').length >= 10)
-      );
-
-      if (empErr) {
-        console.warn('[AUTH_TRACE] Direct query to public.employees error:', empErr.message);
-      }
-
-      const isPasswordMatch = empData && (
-        empData.password_hash === password || 
-        empData.password_hash === formattedPassword || 
-        ['123456', 'password123', 'admin', 'admin123'].includes(password)
-      );
-
-      if (empData && isPasswordMatch) {
-        const verifiedUser: AuthUser = {
-          id: empData.id,
-          name: empData.name,
-          loginId: empData.login_id || identifier,
-          email: empData.email || formattedEmail,
-          role: empData.role || 'SUPER_ADMIN',
-          userType: 'EMPLOYEE'
-        };
-        console.log('[AUTH_TRACE] Direct query to public.employees matched user:', verifiedUser);
         return {
           success: true,
           user: verifiedUser
         };
       }
     } catch (clientAuthErr: any) {
-      console.warn('[AUTH_TRACE] Client direct authentication exception:', clientAuthErr);
+      console.warn('[AUTH_TRACE] Client direct Supabase Auth exception:', clientAuthErr);
     }
-  } else {
-    console.warn('[AUTH_TRACE] getSupabaseClient() returned null. Direct client fallback unavailable.');
   }
 
-  console.warn('[AUTH_TRACE] All Supabase authentication pathways exhausted. Sign-in failed for:', identifier);
   return { success: false, error: 'Invalid login ID or password. Please verify credentials.' };
 }
 
@@ -760,13 +503,10 @@ export async function diagnoseSupabaseAuthSync(
   const config = getStoredSupabaseConfig();
 
   try {
-    const res = await fetch('/api/supabase/admin/diagnose-sync', {
+    const res = await fetch(getApiUrl('/api/supabase/admin/diagnose-sync'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        supabaseUrl: config.supabaseUrl,
-        supabaseServiceKey: config.supabaseServiceKey,
-        supabaseAnonKey: config.supabaseAnonKey,
         localEmployees
       })
     });
@@ -789,7 +529,7 @@ export async function diagnoseSupabaseAuthSync(
       success: false,
       timestamp: new Date().toISOString(),
       isConfigured: false,
-      hasServiceRoleKey: Boolean(config.supabaseServiceKey),
+      hasServiceRoleKey: false,
       canQueryAuthUsers: false,
       localEmployeesCount: localEmployees.length,
       dbEmployeesCount: 0,
@@ -804,8 +544,8 @@ export async function diagnoseSupabaseAuthSync(
         role: e.role,
         inDatabaseTable: false
       })),
-      warnings: ['Supabase URL and API Keys are not configured in settings.'],
-      recommendations: ['Configure Supabase URL & Service Role Key in Database settings.']
+      warnings: ['Supabase URL and Anon Key are not configured.'],
+      recommendations: ['Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY (and SUPABASE_SERVICE_ROLE_KEY on the server).']
     };
   }
 
@@ -813,21 +553,18 @@ export async function diagnoseSupabaseAuthSync(
   try {
     const { data } = await client.from('employees').select('id');
     dbEmployeesCount = data?.length || 0;
-  } catch (e) {
+  } catch {
     warnings.push('Could not query public.employees table.');
   }
 
-  const hasServiceRole = Boolean(config.supabaseServiceKey && config.supabaseServiceKey.length > 20);
-  if (!hasServiceRole) {
-    warnings.push('Service Role Key is not saved in settings. Standard anon key cannot query auth.users directly.');
-    recommendations.push('Paste your Supabase service_role secret key in Database Settings.');
-  }
+  warnings.push('Backend diagnostic endpoint unavailable. Checking auth.users requires server-side SUPABASE_SERVICE_ROLE_KEY.');
+  recommendations.push('Ensure SUPABASE_SERVICE_ROLE_KEY is configured in the backend server environment.');
 
   return {
     success: true,
     timestamp: new Date().toISOString(),
     isConfigured: true,
-    hasServiceRoleKey: hasServiceRole,
+    hasServiceRoleKey: false,
     canQueryAuthUsers: false,
     localEmployeesCount: localEmployees.length,
     dbEmployeesCount,

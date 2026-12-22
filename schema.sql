@@ -507,7 +507,122 @@ CREATE TABLE IF NOT EXISTS public.salary_records (
 );
 
 -- ==========================================
--- 10. ENABLE ROW LEVEL SECURITY & POLICIES
+-- 10. INDEXES FOR FOREIGN KEYS & RLS LOOKUPS
+-- ==========================================
+CREATE INDEX IF NOT EXISTS idx_workshops_city_id ON public.workshops (city_id);
+CREATE INDEX IF NOT EXISTS idx_employees_city_id ON public.employees (city_id);
+CREATE INDEX IF NOT EXISTS idx_employees_workshop_id ON public.employees (workshop_id);
+CREATE INDEX IF NOT EXISTS idx_employees_email ON public.employees (lower(email));
+CREATE INDEX IF NOT EXISTS idx_inventory_items_vendor_id ON public.inventory_items (supplier_vendor_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_items_workshop_id ON public.inventory_items (workshop_id);
+CREATE INDEX IF NOT EXISTS idx_workshop_expenses_workshop_id ON public.workshop_expenses (workshop_id);
+CREATE INDEX IF NOT EXISTS idx_job_cards_floor_manager_id ON public.job_cards (floor_manager_id);
+CREATE INDEX IF NOT EXISTS idx_job_cards_city_id ON public.job_cards (city_id);
+CREATE INDEX IF NOT EXISTS idx_job_cards_workshop_id ON public.job_cards (workshop_id);
+CREATE INDEX IF NOT EXISTS idx_job_cards_status ON public.job_cards (status);
+CREATE INDEX IF NOT EXISTS idx_job_card_history_job_card_id ON public.job_card_history (job_card_id);
+CREATE INDEX IF NOT EXISTS idx_job_tasks_job_card_id ON public.job_tasks (job_card_id);
+CREATE INDEX IF NOT EXISTS idx_job_tasks_paired_denter_id ON public.job_tasks (paired_denter_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_records_job_card_id ON public.delivery_records (job_card_id);
+CREATE INDEX IF NOT EXISTS idx_delivery_records_delivery_boy_id ON public.delivery_records (delivery_boy_id);
+CREATE INDEX IF NOT EXISTS idx_purchase_orders_job_card_id ON public.purchase_orders (job_card_id);
+CREATE INDEX IF NOT EXISTS idx_purchase_orders_vendor_id ON public.purchase_orders (vendor_id);
+CREATE INDEX IF NOT EXISTS idx_vehicle_check_ins_job_card_id ON public.vehicle_check_ins (job_card_id);
+CREATE INDEX IF NOT EXISTS idx_vehicle_check_ins_workshop_id ON public.vehicle_check_ins (workshop_id);
+CREATE INDEX IF NOT EXISTS idx_attendance_records_employee_id ON public.attendance_records (employee_id);
+CREATE INDEX IF NOT EXISTS idx_salary_records_employee_id ON public.salary_records (employee_id);
+
+-- ==========================================
+-- 11. PRIVATE AUTHZ HELPERS (read app_metadata only, never user_metadata)
+-- ==========================================
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC;
+GRANT USAGE ON SCHEMA private TO authenticated;
+
+CREATE OR REPLACE FUNCTION private.current_app_role()
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT COALESCE((SELECT auth.jwt() -> 'app_metadata' ->> 'role'), '');
+$$;
+
+CREATE OR REPLACE FUNCTION private.current_workshop_id()
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT (SELECT auth.jwt() -> 'app_metadata' ->> 'workshop_id');
+$$;
+
+CREATE OR REPLACE FUNCTION private.current_employee_id()
+RETURNS text
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT COALESCE(
+    (SELECT auth.jwt() -> 'app_metadata' ->> 'employee_id'),
+    (SELECT auth.uid())::text
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION private.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT private.current_app_role() IN ('SUPER_ADMIN', 'ADMIN');
+$$;
+
+CREATE OR REPLACE FUNCTION private.is_manager_or_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT private.current_app_role() IN ('SUPER_ADMIN', 'ADMIN', 'FLOOR_MANAGER', 'SERVICE_ADVISOR');
+$$;
+
+CREATE OR REPLACE FUNCTION private.has_workshop_access(target_workshop_id text)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+SET search_path = ''
+AS $$
+  SELECT private.is_admin()
+    OR (
+      private.current_app_role() <> ''
+      AND target_workshop_id IS NOT NULL
+      AND target_workshop_id = private.current_workshop_id()
+    );
+$$;
+
+REVOKE EXECUTE ON FUNCTION private.current_app_role() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION private.current_workshop_id() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION private.current_employee_id() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION private.is_admin() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION private.is_manager_or_admin() FROM PUBLIC, anon;
+REVOKE EXECUTE ON FUNCTION private.has_workshop_access(text) FROM PUBLIC, anon;
+
+GRANT EXECUTE ON FUNCTION private.current_app_role() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.current_workshop_id() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.current_employee_id() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.is_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.is_manager_or_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION private.has_workshop_access(text) TO authenticated;
+
+-- ==========================================
+-- 12. ENABLE ROW LEVEL SECURITY & LEAST-PRIVILEGE POLICIES
 -- ==========================================
 ALTER TABLE public.cities ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.workshops ENABLE ROW LEVEL SECURITY;
@@ -527,6 +642,7 @@ ALTER TABLE public.attendance_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.salary_records ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.vehicle_panels ENABLE ROW LEVEL SECURITY;
 
+-- Drop legacy wide-open policies if present
 DO $$ BEGIN
   DROP POLICY IF EXISTS "Public full access on cities" ON public.cities;
   DROP POLICY IF EXISTS "Public full access on workshops" ON public.workshops;
@@ -547,20 +663,366 @@ DO $$ BEGIN
   DROP POLICY IF EXISTS "Public full access on vehicle_panels" ON public.vehicle_panels;
 END $$;
 
-CREATE POLICY "Public full access on cities" ON public.cities FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on workshops" ON public.workshops FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on employees" ON public.employees FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on vendors" ON public.vendors FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on standard_jobs" ON public.standard_jobs FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on car_models" ON public.car_models FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on inventory_items" ON public.inventory_items FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on job_cards" ON public.job_cards FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on job_card_history" ON public.job_card_history FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on job_tasks" ON public.job_tasks FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on delivery_records" ON public.delivery_records FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on purchase_orders" ON public.purchase_orders FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on vehicle_check_ins" ON public.vehicle_check_ins FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on workshop_expenses" ON public.workshop_expenses FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on attendance_records" ON public.attendance_records FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on salary_records" ON public.salary_records FOR ALL USING (true) WITH CHECK (true);
-CREATE POLICY "Public full access on vehicle_panels" ON public.vehicle_panels FOR ALL USING (true) WITH CHECK (true);
+-- Reference / catalog tables (read for authenticated, write for admins)
+DROP POLICY IF EXISTS "cities_select" ON public.cities;
+DROP POLICY IF EXISTS "cities_admin_write" ON public.cities;
+DROP POLICY IF EXISTS "cities_insert" ON public.cities;
+DROP POLICY IF EXISTS "cities_update" ON public.cities;
+DROP POLICY IF EXISTS "cities_delete" ON public.cities;
+CREATE POLICY "cities_select" ON public.cities FOR SELECT TO authenticated USING ((SELECT auth.uid()) IS NOT NULL);
+CREATE POLICY "cities_insert" ON public.cities FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "cities_update" ON public.cities FOR UPDATE TO authenticated USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "cities_delete" ON public.cities FOR DELETE TO authenticated USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "workshops_select" ON public.workshops;
+DROP POLICY IF EXISTS "workshops_admin_write" ON public.workshops;
+DROP POLICY IF EXISTS "workshops_insert" ON public.workshops;
+DROP POLICY IF EXISTS "workshops_update" ON public.workshops;
+DROP POLICY IF EXISTS "workshops_delete" ON public.workshops;
+CREATE POLICY "workshops_select" ON public.workshops FOR SELECT TO authenticated USING ((SELECT auth.uid()) IS NOT NULL);
+CREATE POLICY "workshops_insert" ON public.workshops FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "workshops_update" ON public.workshops FOR UPDATE TO authenticated USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "workshops_delete" ON public.workshops FOR DELETE TO authenticated USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "standard_jobs_select" ON public.standard_jobs;
+DROP POLICY IF EXISTS "standard_jobs_admin_write" ON public.standard_jobs;
+DROP POLICY IF EXISTS "standard_jobs_insert" ON public.standard_jobs;
+DROP POLICY IF EXISTS "standard_jobs_update" ON public.standard_jobs;
+DROP POLICY IF EXISTS "standard_jobs_delete" ON public.standard_jobs;
+CREATE POLICY "standard_jobs_select" ON public.standard_jobs FOR SELECT TO authenticated USING ((SELECT auth.uid()) IS NOT NULL);
+CREATE POLICY "standard_jobs_insert" ON public.standard_jobs FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "standard_jobs_update" ON public.standard_jobs FOR UPDATE TO authenticated USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "standard_jobs_delete" ON public.standard_jobs FOR DELETE TO authenticated USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "car_models_select" ON public.car_models;
+DROP POLICY IF EXISTS "car_models_admin_write" ON public.car_models;
+DROP POLICY IF EXISTS "car_models_insert" ON public.car_models;
+DROP POLICY IF EXISTS "car_models_update" ON public.car_models;
+DROP POLICY IF EXISTS "car_models_delete" ON public.car_models;
+CREATE POLICY "car_models_select" ON public.car_models FOR SELECT TO authenticated USING ((SELECT auth.uid()) IS NOT NULL);
+CREATE POLICY "car_models_insert" ON public.car_models FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "car_models_update" ON public.car_models FOR UPDATE TO authenticated USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "car_models_delete" ON public.car_models FOR DELETE TO authenticated USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "vehicle_panels_select" ON public.vehicle_panels;
+DROP POLICY IF EXISTS "vehicle_panels_admin_write" ON public.vehicle_panels;
+DROP POLICY IF EXISTS "vehicle_panels_insert" ON public.vehicle_panels;
+DROP POLICY IF EXISTS "vehicle_panels_update" ON public.vehicle_panels;
+DROP POLICY IF EXISTS "vehicle_panels_delete" ON public.vehicle_panels;
+CREATE POLICY "vehicle_panels_select" ON public.vehicle_panels FOR SELECT TO authenticated USING ((SELECT auth.uid()) IS NOT NULL);
+CREATE POLICY "vehicle_panels_insert" ON public.vehicle_panels FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "vehicle_panels_update" ON public.vehicle_panels FOR UPDATE TO authenticated USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "vehicle_panels_delete" ON public.vehicle_panels FOR DELETE TO authenticated USING ((SELECT private.is_admin()));
+
+-- Employees (scoped to self, same workshop, or admin; mutations admin-only)
+DROP POLICY IF EXISTS "employees_select" ON public.employees;
+DROP POLICY IF EXISTS "employees_insert" ON public.employees;
+DROP POLICY IF EXISTS "employees_update" ON public.employees;
+DROP POLICY IF EXISTS "employees_delete" ON public.employees;
+CREATE POLICY "employees_select" ON public.employees FOR SELECT TO authenticated
+  USING (
+    id = (SELECT private.current_employee_id())
+    OR (SELECT private.has_workshop_access(workshop_id))
+  );
+CREATE POLICY "employees_insert" ON public.employees FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "employees_update" ON public.employees FOR UPDATE TO authenticated
+  USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "employees_delete" ON public.employees FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+-- Vendors
+DROP POLICY IF EXISTS "vendors_select" ON public.vendors;
+DROP POLICY IF EXISTS "vendors_manage" ON public.vendors;
+DROP POLICY IF EXISTS "vendors_insert" ON public.vendors;
+DROP POLICY IF EXISTS "vendors_update" ON public.vendors;
+DROP POLICY IF EXISTS "vendors_delete" ON public.vendors;
+CREATE POLICY "vendors_select" ON public.vendors FOR SELECT TO authenticated USING ((SELECT auth.uid()) IS NOT NULL);
+CREATE POLICY "vendors_insert" ON public.vendors FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_manager_or_admin()));
+CREATE POLICY "vendors_update" ON public.vendors FOR UPDATE TO authenticated USING ((SELECT private.is_manager_or_admin())) WITH CHECK ((SELECT private.is_manager_or_admin()));
+CREATE POLICY "vendors_delete" ON public.vendors FOR DELETE TO authenticated USING ((SELECT private.is_manager_or_admin()));
+
+-- Workshop-scoped operational tables
+DROP POLICY IF EXISTS "inventory_select" ON public.inventory_items;
+DROP POLICY IF EXISTS "inventory_insert" ON public.inventory_items;
+DROP POLICY IF EXISTS "inventory_update" ON public.inventory_items;
+DROP POLICY IF EXISTS "inventory_delete" ON public.inventory_items;
+CREATE POLICY "inventory_select" ON public.inventory_items FOR SELECT TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "inventory_insert" ON public.inventory_items FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)) AND (SELECT private.is_manager_or_admin()));
+CREATE POLICY "inventory_update" ON public.inventory_items FOR UPDATE TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)) AND (SELECT private.is_manager_or_admin()))
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)) AND (SELECT private.is_manager_or_admin()));
+CREATE POLICY "inventory_delete" ON public.inventory_items FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "expenses_select" ON public.workshop_expenses;
+DROP POLICY IF EXISTS "expenses_insert" ON public.workshop_expenses;
+DROP POLICY IF EXISTS "expenses_update" ON public.workshop_expenses;
+DROP POLICY IF EXISTS "expenses_delete" ON public.workshop_expenses;
+CREATE POLICY "expenses_select" ON public.workshop_expenses FOR SELECT TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "expenses_insert" ON public.workshop_expenses FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)) AND (SELECT private.is_manager_or_admin()));
+CREATE POLICY "expenses_update" ON public.workshop_expenses FOR UPDATE TO authenticated
+  USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "expenses_delete" ON public.workshop_expenses FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "job_cards_select" ON public.job_cards;
+DROP POLICY IF EXISTS "job_cards_insert" ON public.job_cards;
+DROP POLICY IF EXISTS "job_cards_update" ON public.job_cards;
+DROP POLICY IF EXISTS "job_cards_delete" ON public.job_cards;
+CREATE POLICY "job_cards_select" ON public.job_cards FOR SELECT TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "job_cards_insert" ON public.job_cards FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "job_cards_update" ON public.job_cards FOR UPDATE TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)))
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "job_cards_delete" ON public.job_cards FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "check_ins_select" ON public.vehicle_check_ins;
+DROP POLICY IF EXISTS "check_ins_insert" ON public.vehicle_check_ins;
+DROP POLICY IF EXISTS "check_ins_update" ON public.vehicle_check_ins;
+DROP POLICY IF EXISTS "check_ins_delete" ON public.vehicle_check_ins;
+CREATE POLICY "check_ins_select" ON public.vehicle_check_ins FOR SELECT TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "check_ins_insert" ON public.vehicle_check_ins FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "check_ins_update" ON public.vehicle_check_ins FOR UPDATE TO authenticated
+  USING ((SELECT private.has_workshop_access(workshop_id)))
+  WITH CHECK ((SELECT private.has_workshop_access(workshop_id)));
+CREATE POLICY "check_ins_delete" ON public.vehicle_check_ins FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+-- Child tables scoped through parent job_card.workshop_id
+DROP POLICY IF EXISTS "job_card_history_select" ON public.job_card_history;
+DROP POLICY IF EXISTS "job_card_history_insert" ON public.job_card_history;
+CREATE POLICY "job_card_history_select" ON public.job_card_history FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "job_card_history_insert" ON public.job_card_history FOR INSERT TO authenticated
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+
+DROP POLICY IF EXISTS "job_tasks_select" ON public.job_tasks;
+DROP POLICY IF EXISTS "job_tasks_insert" ON public.job_tasks;
+DROP POLICY IF EXISTS "job_tasks_update" ON public.job_tasks;
+DROP POLICY IF EXISTS "job_tasks_delete" ON public.job_tasks;
+CREATE POLICY "job_tasks_select" ON public.job_tasks FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "job_tasks_insert" ON public.job_tasks FOR INSERT TO authenticated
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "job_tasks_update" ON public.job_tasks FOR UPDATE TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ))
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "job_tasks_delete" ON public.job_tasks FOR DELETE TO authenticated
+  USING ((SELECT private.is_manager_or_admin()) AND EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+
+DROP POLICY IF EXISTS "delivery_records_select" ON public.delivery_records;
+DROP POLICY IF EXISTS "delivery_records_insert" ON public.delivery_records;
+DROP POLICY IF EXISTS "delivery_records_update" ON public.delivery_records;
+DROP POLICY IF EXISTS "delivery_records_delete" ON public.delivery_records;
+CREATE POLICY "delivery_records_select" ON public.delivery_records FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "delivery_records_insert" ON public.delivery_records FOR INSERT TO authenticated
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "delivery_records_update" ON public.delivery_records FOR UPDATE TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ))
+  WITH CHECK (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "delivery_records_delete" ON public.delivery_records FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "purchase_orders_select" ON public.purchase_orders;
+DROP POLICY IF EXISTS "purchase_orders_insert" ON public.purchase_orders;
+DROP POLICY IF EXISTS "purchase_orders_update" ON public.purchase_orders;
+DROP POLICY IF EXISTS "purchase_orders_delete" ON public.purchase_orders;
+CREATE POLICY "purchase_orders_select" ON public.purchase_orders FOR SELECT TO authenticated
+  USING (EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "purchase_orders_insert" ON public.purchase_orders FOR INSERT TO authenticated
+  WITH CHECK ((SELECT private.is_manager_or_admin()) AND EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "purchase_orders_update" ON public.purchase_orders FOR UPDATE TO authenticated
+  USING ((SELECT private.is_manager_or_admin()) AND EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ))
+  WITH CHECK ((SELECT private.is_manager_or_admin()) AND EXISTS (
+    SELECT 1 FROM public.job_cards jc
+    WHERE jc.id = job_card_id AND (SELECT private.has_workshop_access(jc.workshop_id))
+  ));
+CREATE POLICY "purchase_orders_delete" ON public.purchase_orders FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+-- Attendance & payroll (self-read or admin/manager; salary writes admin-only)
+DROP POLICY IF EXISTS "attendance_select" ON public.attendance_records;
+DROP POLICY IF EXISTS "attendance_insert" ON public.attendance_records;
+DROP POLICY IF EXISTS "attendance_update" ON public.attendance_records;
+DROP POLICY IF EXISTS "attendance_delete" ON public.attendance_records;
+CREATE POLICY "attendance_select" ON public.attendance_records FOR SELECT TO authenticated
+  USING (
+    employee_id = (SELECT private.current_employee_id())
+    OR (SELECT private.is_manager_or_admin())
+  );
+CREATE POLICY "attendance_insert" ON public.attendance_records FOR INSERT TO authenticated
+  WITH CHECK (
+    employee_id = (SELECT private.current_employee_id())
+    OR (SELECT private.is_admin())
+  );
+CREATE POLICY "attendance_update" ON public.attendance_records FOR UPDATE TO authenticated
+  USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "attendance_delete" ON public.attendance_records FOR DELETE TO authenticated
+  USING ((SELECT private.is_admin()));
+
+DROP POLICY IF EXISTS "salary_select" ON public.salary_records;
+DROP POLICY IF EXISTS "salary_admin_write" ON public.salary_records;
+DROP POLICY IF EXISTS "salary_insert" ON public.salary_records;
+DROP POLICY IF EXISTS "salary_update" ON public.salary_records;
+DROP POLICY IF EXISTS "salary_delete" ON public.salary_records;
+CREATE POLICY "salary_select" ON public.salary_records FOR SELECT TO authenticated
+  USING (
+    employee_id = (SELECT private.current_employee_id())
+    OR (SELECT private.is_admin())
+  );
+CREATE POLICY "salary_insert" ON public.salary_records FOR INSERT TO authenticated WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "salary_update" ON public.salary_records FOR UPDATE TO authenticated USING ((SELECT private.is_admin())) WITH CHECK ((SELECT private.is_admin()));
+CREATE POLICY "salary_delete" ON public.salary_records FOR DELETE TO authenticated USING ((SELECT private.is_admin()));
+
+-- ==========================================
+-- 13. HARDENED POST-SIGNUP TRIGGER (never trusts raw_user_meta_data for roles)
+-- ==========================================
+CREATE OR REPLACE FUNCTION public.handle_new_user_signup()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  u_meta jsonb;
+  a_meta jsonb;
+  emp_id text;
+  emp_name text;
+  emp_role text;
+  emp_phone text;
+  emp_team text;
+  emp_login_id text;
+  emp_type text;
+  w_id text;
+  w_name text;
+  c_id text;
+  c_name text;
+BEGIN
+  u_meta := COALESCE(NEW.raw_user_meta_data, '{}'::jsonb);
+  a_meta := COALESCE(NEW.raw_app_meta_data, '{}'::jsonb);
+
+  emp_id := COALESCE(NULLIF(a_meta->>'employee_id', ''), 'emp-' || substring(NEW.id::text FROM 1 FOR 8));
+  emp_name := COALESCE(NULLIF(u_meta->>'name', ''), NULLIF(u_meta->>'full_name', ''), split_part(NEW.email, '@', 1), 'New Staff');
+
+  -- Role MUST come from trusted raw_app_meta_data (never user-editable raw_user_meta_data)
+  emp_role := COALESCE(NULLIF(upper(a_meta->>'role'), ''), 'MECHANIC');
+  IF emp_role NOT IN (
+    'SUPER_ADMIN', 'ADMIN', 'FLOOR_MANAGER', 'SERVICE_ADVISOR', 'MECHANIC',
+    'PAINTER', 'DENTER', 'DELIVERY_BOY', 'AC_SPECIALIST', 'ELECTRICIAN', 'TIRE_SPECIALIST',
+    'VENDOR', 'CUSTOMER'
+  ) THEN
+    emp_role := 'MECHANIC';
+  END IF;
+
+  emp_phone := COALESCE(u_meta->>'phone', '');
+  emp_team := COALESCE(NULLIF(u_meta->>'specialized_team', ''), 'General');
+  emp_login_id := COALESCE(NULLIF(u_meta->>'login_id', ''), split_part(NEW.email, '@', 1));
+  emp_type := COALESCE(NULLIF(a_meta->>'employment_type', ''), 'PAYROLL');
+  w_id := NULLIF(a_meta->>'workshop_id', '');
+  w_name := NULLIF(a_meta->>'workshop_name', '');
+  c_id := NULLIF(a_meta->>'city_id', '');
+  c_name := NULLIF(a_meta->>'city_name', '');
+
+  INSERT INTO public.employees (
+    id, name, role, phone, email, specialized_team, status,
+    login_id, employment_type, workshop_id, workshop_name, city_id, city_name, created_at, updated_at
+  )
+  VALUES (
+    emp_id, emp_name, emp_role, emp_phone, NEW.email, emp_team, 'AVAILABLE',
+    emp_login_id, emp_type, w_id, w_name, c_id, c_name, pg_catalog.now(), pg_catalog.now()
+  )
+  ON CONFLICT (id) DO UPDATE SET
+    name = EXCLUDED.name,
+    email = EXCLUDED.email,
+    phone = EXCLUDED.phone,
+    specialized_team = EXCLUDED.specialized_team,
+    updated_at = pg_catalog.now();
+    -- Intentionally do NOT overwrite role/workshop/city on conflict
+
+  RETURN NEW;
+END;
+$$;
+
+-- Trigger function must not be directly callable over the Data API
+REVOKE EXECUTE ON FUNCTION public.handle_new_user_signup() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE FUNCTION public.handle_new_user_signup();
+
+CREATE OR REPLACE FUNCTION public.log_job_card_status_change()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = ''
+AS $function$
+BEGIN
+  IF (TG_OP = 'INSERT') THEN
+    INSERT INTO public.job_card_history (job_card_id, new_status, action_type, notes)
+    VALUES (NEW.id, NEW.status, 'CARD_CREATED', 'Job card created in system');
+  ELSIF (TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM NEW.status) THEN
+    INSERT INTO public.job_card_history (job_card_id, previous_status, new_status, action_type, notes)
+    VALUES (
+      NEW.id,
+      OLD.status,
+      NEW.status,
+      'STATUS_CHANGE',
+      pg_catalog.concat('Status changed from ', OLD.status, ' to ', NEW.status)
+    );
+  END IF;
+  RETURN NEW;
+END;
+$function$;

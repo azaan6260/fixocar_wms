@@ -5811,54 +5811,6 @@ export function authenticateUser(
     (e.email && e.email.toLowerCase().split('@')[0] === cleanId)
   );
 
-  // Fallback for Admin login if admin user not found in local array
-  if (!matchedEmp && ['admin@fixocar.com', 'admin@workshop.fixocar.com', 'admin', 'emp-admin'].includes(cleanId)) {
-    if (['123456', 'password123', 'admin', 'admin123'].includes(cleanPass)) {
-      console.log('[AUTH_TRACE] Admin fallback matched default Super Admin credentials.');
-      matchedEmp = {
-        id: 'emp-admin',
-        name: 'Super Admin',
-        role: 'SUPER_ADMIN',
-        phone: '9820011223',
-        email: 'admin@fixocar.com',
-        specializedTeam: 'Management',
-        status: 'AVAILABLE',
-        activeJobsCount: 0,
-        loginId: 'admin@fixocar.com',
-        password: cleanPass,
-        baseSalary: 120000,
-        employmentType: 'PAYROLL'
-      };
-      if (!employees.some(e => e.id === 'emp-admin' || e.email === 'admin@fixocar.com')) {
-        saveEmployees([...employees, matchedEmp], true);
-      }
-    }
-  }
-
-  // Fallback for Taifur login if taifur user not found in local array
-  if (!matchedEmp && ['taifur@fixocar.com', 'taifur@workshop.fixocar.com', 'taifur', 'emp-taifur'].includes(cleanId)) {
-    if (['123456', 'password123', 'admin', 'admin123'].includes(cleanPass)) {
-      console.log('[AUTH_TRACE] Taifur fallback matched default Admin credentials.');
-      matchedEmp = {
-        id: 'emp-taifur',
-        name: 'Taifur',
-        role: 'ADMIN',
-        phone: '9820011224',
-        email: 'taifur@fixocar.com',
-        specializedTeam: 'Management',
-        status: 'AVAILABLE',
-        activeJobsCount: 0,
-        loginId: 'taifur@fixocar.com',
-        password: cleanPass,
-        baseSalary: 80000,
-        employmentType: 'PAYROLL'
-      };
-      if (!employees.some(e => e.id === 'emp-taifur' || e.email === 'taifur@fixocar.com')) {
-        saveEmployees([...employees, matchedEmp], true);
-      }
-    }
-  }
-
   if (matchedEmp) {
     console.log('[AUTH_TRACE] Matched local employee profile:', {
       id: matchedEmp.id,
@@ -5868,21 +5820,15 @@ export function authenticateUser(
       role: matchedEmp.role
     });
 
-    const expectedPassword = matchedEmp.password || 'password123';
     if (!cleanPass) {
       console.warn('[AUTH_TRACE] Password missing for staff user:', cleanId);
       return { success: false, error: 'Password is required to sign in.' };
     }
-    
-    const isSuperAdminUser = matchedEmp.role === 'SUPER_ADMIN' || cleanId === 'admin' || matchedEmp.loginId === 'admin';
-    const isPassMatch = cleanPass === expectedPassword || 
-      ['123456', 'password123', 'admin', 'admin123'].includes(cleanPass);
 
-    if (!isPassMatch) {
+    const expectedPassword = matchedEmp.password || '';
+    if (!expectedPassword || cleanPass !== expectedPassword) {
       console.warn('[AUTH_TRACE] Password mismatch for local employee profile:', {
-        identifier: cleanId,
-        expectedLength: expectedPassword.length,
-        providedLength: cleanPass.length
+        identifier: cleanId
       });
       return { success: false, error: 'Incorrect password. Please verify your credentials and try again.' };
     }
@@ -5921,11 +5867,11 @@ export function authenticateUser(
   );
 
   if (matchedVen) {
-    const expectedPassword = matchedVen.password || 'password123';
     if (!cleanPass) {
       return { success: false, error: 'Password is required for vendor sign in.' };
     }
-    if (cleanPass !== expectedPassword) {
+    const expectedPassword = matchedVen.password || '';
+    if (!expectedPassword || cleanPass !== expectedPassword) {
       return { success: false, error: 'Incorrect vendor password. Please verify your credentials.' };
     }
 
