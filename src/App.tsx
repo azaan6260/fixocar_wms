@@ -39,7 +39,7 @@ import { CommonHomePage } from './components/CommonHomePage';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PullToRefresh } from './components/PullToRefresh';
-import { initMobileEnvironment, setupNativeBackButton } from './lib/mobileBridge';
+import { initMobileEnvironment, setupNativeBackButton, isNativeMobile } from './lib/mobileBridge';
 
 const DashboardOverview = lazy(() => import('./components/DashboardOverview').then(m => ({ default: m.DashboardOverview })));
 const JobCardList = lazy(() => import('./components/JobCardList').then(m => ({ default: m.JobCardList })));
@@ -68,6 +68,8 @@ const CarModelsManagementView = lazy(() => import('./components/CarModelsManagem
 const RestrictedVehicleJobCardModal = lazy(() => import('./components/RestrictedVehicleJobCardModal').then(m => ({ default: m.RestrictedVehicleJobCardModal })));
 const CustomerDashboard = lazy(() => import('./components/CustomerDashboard').then(m => ({ default: m.CustomerDashboard })));
 const CustomerCrmView = lazy(() => import('./components/CustomerCrmView').then(m => ({ default: m.CustomerCrmView })));
+const CustomerWebsite = lazy(() => import('./components/CustomerWebsite').then(m => ({ default: m.CustomerWebsite })));
+const CustomerRequestsInboxView = lazy(() => import('./components/CustomerRequestsInboxView').then(m => ({ default: m.CustomerRequestsInboxView })));
 const AppVersionModal = lazy(() => import('./components/AppVersionModal').then(m => ({ default: m.AppVersionModal })));
 const AIWorkshopAgentView = lazy(() => import('./components/AIWorkshopAgentView').then(m => ({ default: m.AIWorkshopAgentView })));
 
@@ -583,7 +585,25 @@ export default function App() {
   const activeCardForQC = qcModalCardId ? getJobCardById(qcModalCardId) : null;
   const activeCardForQR = qrModalCardId ? getJobCardById(qrModalCardId) : null;
 
-  // VIEW 1: NOT AUTHENTICATED -> DIRECT SIGN IN SCREEN
+  // VIEW 1A: PUBLIC CUSTOMER WEBSITE & PORTAL (web `/`, not native staff APK)
+  if (!authUser && !isWmsRoute && !isNativeMobile()) {
+    const goToWms = () => {
+      if (typeof window !== 'undefined') {
+        window.history.pushState({}, '', '/wms');
+      }
+      setRoutePath('/wms');
+    };
+    return (
+      <>
+        <ToastContainer onSelectJobCard={() => {}} />
+        <Suspense fallback={<div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-slate-500 text-sm">Loading FixoCar...</div>}>
+          <CustomerWebsite onOpenStaffLogin={goToWms} onGoToWms={goToWms} />
+        </Suspense>
+      </>
+    );
+  }
+
+  // VIEW 1B: NOT AUTHENTICATED ON /wms (OR NATIVE APK) -> STAFF SIGN IN SCREEN
   if (!authUser) {
     return (
       <div className="min-h-screen bg-slate-950 font-sans flex flex-col justify-center items-center p-4 relative overflow-hidden">
@@ -820,6 +840,16 @@ export default function App() {
 
         {activeTab === 'customers' && (
           <CustomerCrmView
+            onSelectJobCard={(id) => setSelectedJobCardId(id)}
+            onOpenNewJobCardWithPrefill={(prefill) => {
+              setCreateModalPrefill(prefill);
+              setIsCreateModalOpen(true);
+            }}
+          />
+        )}
+
+        {activeTab === 'online-requests' && (
+          <CustomerRequestsInboxView
             onSelectJobCard={(id) => setSelectedJobCardId(id)}
             onOpenNewJobCardWithPrefill={(prefill) => {
               setCreateModalPrefill(prefill);

@@ -43,6 +43,7 @@ import {
   Camera,
   Settings,
   Car,
+  MessageSquare,
   LogOut,
   Fingerprint,
   Menu,
@@ -320,6 +321,7 @@ export function HeaderNav({
   const operationsModules = [
     { id: 'daily-huddle', label: 'Daily Huddle', desc: 'Urgent jobs & daily workshop standup', icon: Flame },
     { id: 'customers', label: 'Customers & Vehicles', desc: 'Repeat visits, spend & service due reminders', icon: Users },
+    { id: 'online-requests', label: 'Bookings & Enquiries', desc: 'Website bookings, leads & UPI payment claims', icon: MessageSquare },
     { id: 'ai-agent', label: 'AI Co-Pilot', desc: 'Workshop assistant & quick answers', icon: Bot },
     { id: 'part-basket', label: 'Part Order Basket', desc: 'Approve & order technician spare parts', icon: ShoppingBag },
     { id: 'inventory', label: 'Parts & Inventory', desc: 'Stock levels, SKUs & consumption logs', icon: Boxes },
