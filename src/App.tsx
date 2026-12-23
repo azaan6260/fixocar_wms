@@ -34,6 +34,7 @@ import { initOfflineSyncListeners, processOfflineQueue } from './lib/offlineSync
 import { HeaderNav } from './components/HeaderNav';
 import { ToastContainer } from './components/ToastContainer';
 import { UnifiedLoginModal } from './components/UnifiedLoginModal';
+import { SupabaseSettingsModal } from './components/SupabaseSettingsModal';
 import { CommonHomePage } from './components/CommonHomePage';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -51,7 +52,6 @@ const DeliveryTrackingView = lazy(() => import('./components/DeliveryTrackingVie
 const VendorManagementView = lazy(() => import('./components/VendorManagementView').then(m => ({ default: m.VendorManagementView })));
 const RoleWorkspaceView = lazy(() => import('./components/RoleWorkspaceView').then(m => ({ default: m.RoleWorkspaceView })));
 const LicensePlateScannerModal = lazy(() => import('./components/LicensePlateScannerModal').then(m => ({ default: m.LicensePlateScannerModal })));
-const SupabaseSettingsModal = lazy(() => import('./components/SupabaseSettingsModal').then(m => ({ default: m.SupabaseSettingsModal })));
 const EmployeeManagementView = lazy(() => import('./components/EmployeeManagementView').then(m => ({ default: m.EmployeeManagementView })));
 const CityWorkshopManagementView = lazy(() => import('./components/CityWorkshopManagementView').then(m => ({ default: m.CityWorkshopManagementView })));
 const InventoryView = lazy(() => import('./components/InventoryView').then(m => ({ default: m.InventoryView })));

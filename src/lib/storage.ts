@@ -1581,13 +1581,18 @@ export function deleteProofMediaFromJobCard(jobCardId: string, mediaId: string, 
     };
   });
 
-  // Also notify server / Supabase storage asynchronously
-  if (storagePath || mediaId) {
-    fetch('/api/supabase/storage/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jobCardId, mediaId, storagePath })
-    }).catch(err => console.warn('Async delete from storage error:', err));
+  // Delete directly from Supabase Storage asynchronously
+  if (storagePath) {
+    const client = getSupabaseClient();
+    if (client && client.storage) {
+      client.storage
+        .from('job-attachments')
+        .remove([storagePath])
+        .then(({ error }) => {
+          if (error) console.warn('Direct delete from job-attachments warning:', error.message);
+        })
+        .catch((err) => console.warn('Direct delete from storage error:', err));
+    }
   }
 
   return success;
@@ -1667,13 +1672,18 @@ export function deleteAttachmentFromJobCard(jobCardId: string, attachmentId: str
     };
   });
 
-  // Notify server / Supabase storage asynchronously
-  if (storagePath || attachmentId) {
-    fetch('/api/supabase/storage/delete', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jobCardId, mediaId: attachmentId, storagePath, bucket })
-    }).catch(err => console.warn('Async delete from storage error:', err));
+  // Delete directly from Supabase Storage asynchronously
+  if (storagePath) {
+    const client = getSupabaseClient();
+    if (client && client.storage) {
+      client.storage
+        .from(bucket || 'job-attachments')
+        .remove([storagePath])
+        .then(({ error }) => {
+          if (error) console.warn('Direct delete from storage warning:', error.message);
+        })
+        .catch((err) => console.warn('Direct delete from storage error:', err));
+    }
   }
 
   return success;
