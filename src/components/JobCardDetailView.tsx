@@ -41,6 +41,7 @@ import { WORKFLOW_STAGES, getWorkflowStageIndex } from '../lib/workflow';
 import { getWorkshopWhatsAppUrl } from '../lib/whatsappTemplates';
 import { calculateCardInvoiceMetrics } from '../lib/invoiceMetrics';
 import { fetchPaymentsForJobCard, recordJobCardPayment, JobPaymentRecord } from '../lib/paymentLedger';
+import { JobCardMetaPanel } from './JobCardMetaPanel';
 import { mapPanelToStandardJob, getPanelEnvironmentRates, matchTaskToPanelDef, formatPaintTaskTitle } from '../lib/panelMappingHelper';
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { triggerSuccessHaptic } from '../lib/mobileBridge';
@@ -1042,6 +1043,9 @@ export function JobCardDetailView({
                   ))}
                 </div>
               )}
+
+              {/* Bay, Insurance/Claim & Next Service Due Date */}
+              <JobCardMetaPanel card={card} isManagerOrHigher={isManagerOrHigher} />
 
               {/* Associated Gate Pass & Work Order Summary */}
               {(card.workOrderNo || card.workOrderNotes || card.checkInDriverName) && (

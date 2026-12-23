@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { JobCard, TaskRequisition, UserRole, RequisitionStatus } from '../types';
-import { getJobCards, updateRequisitionMarketPurchase, consumeRequisitionPart } from '../lib/storage';
+import { getJobCards, updateRequisitionMarketPurchase, consumeRequisitionPart, dispatchToastNotification } from '../lib/storage';
 import { 
   ShoppingBag, 
   Search, 
@@ -179,7 +179,11 @@ export function PartOrderBasketView({
     );
 
     if (itemsToBuy.length === 0) {
-      alert('No active items in basket to buy!');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Basket Empty',
+        message: 'No active items in basket to buy.',
+      });
       return;
     }
 

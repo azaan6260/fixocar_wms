@@ -7,7 +7,7 @@ import {
   diagnoseSupabaseAuthSync,
   SupabaseSyncDiagnostic
 } from '../lib/supabaseClient';
-import { getEmployees } from '../lib/storage';
+import { getEmployees, dispatchToastNotification } from '../lib/storage';
 import { SUPABASE_SQL_SCHEMA } from '../lib/supabaseSchema';
 import { 
   Database, 
@@ -60,7 +60,11 @@ export function SupabaseSettingsModal({ isOpen, onClose }: SupabaseSettingsModal
     } else {
       localStorage.removeItem('autocraft_api_server_url');
     }
-    alert('Public Supabase URL, Anon Key, and API Server settings saved successfully!');
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'Supabase Settings Saved',
+      message: 'Public URL, anon key, and API server settings updated.',
+    });
     onClose();
   };
 

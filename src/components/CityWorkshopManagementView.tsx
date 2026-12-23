@@ -4,7 +4,7 @@ import {
   getCities, addCity, deleteCity,
   getWorkshops, addWorkshop, updateWorkshop, deleteWorkshop,
   getEmployees, updateEmployee,
-  clearAllDemoData, resetToDefaultMockData, subscribeToStore
+  clearAllDemoData, resetToDefaultMockData, subscribeToStore, dispatchToastNotification
 } from '../lib/storage';
 import { syncFromSupabase, pushLocalDataToSupabase } from '../lib/syncService';
 import { 
@@ -72,13 +72,25 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
     try {
       const res = await pushLocalDataToSupabase();
       if (res.success) {
-        alert(`✅ Push Complete!\n\n${res.message}`);
+        dispatchToastNotification({
+          type: 'SUCCESS',
+          title: 'Push Complete',
+          message: res.message,
+        });
       } else {
-        alert(`⚠️ Push completed with warnings/errors:\n\n${res.message}\n\nErrors:\n${res.errors.join('\n')}`);
+        dispatchToastNotification({
+          type: 'WARNING',
+          title: 'Push Completed With Warnings',
+          message: `${res.message}${res.errors.length ? ` (${res.errors.join('; ')})` : ''}`,
+        });
       }
       refreshData();
     } catch (err: any) {
-      alert(`Error pushing to Supabase: ${err.message || String(err)}`);
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Push Failed',
+        message: err.message || String(err),
+      });
     } finally {
       setIsSyncing(false);
     }
@@ -89,13 +101,25 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
     try {
       const res = await syncFromSupabase();
       if (res.success) {
-        alert(`✅ Sync Complete!\n\nFetched from Supabase: ${res.citiesSynced} cities, ${res.workshopsSynced} workshops, ${res.employeesSynced} employees, ${res.vendorsSynced} vendors.`);
+        dispatchToastNotification({
+          type: 'SUCCESS',
+          title: 'Sync Complete',
+          message: `Fetched ${res.citiesSynced} cities, ${res.workshopsSynced} workshops, ${res.employeesSynced} employees, ${res.vendorsSynced} vendors.`,
+        });
       } else {
-        alert(`⚠️ Sync finished with warnings:\n\n${res.errors.join('\n')}`);
+        dispatchToastNotification({
+          type: 'WARNING',
+          title: 'Sync Finished With Warnings',
+          message: res.errors.join('; '),
+        });
       }
       refreshData();
     } catch (err: any) {
-      alert(`Error fetching from Supabase: ${err.message || String(err)}`);
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Sync Failed',
+        message: err.message || String(err),
+      });
     } finally {
       setIsSyncing(false);
     }
@@ -104,7 +128,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
   const handleAddCitySubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin) {
-      alert('Only Superadmin can add new operational cities.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Permission Denied',
+        message: 'Only Superadmin can add new operational cities.',
+      });
       return;
     }
     if (!newCityName.trim()) return;
@@ -122,7 +150,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
 
   const handleDeleteCityClick = (id: string, name: string) => {
     if (!isSuperAdmin) {
-      alert('Only Superadmin can delete cities.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Permission Denied',
+        message: 'Only Superadmin can delete cities.',
+      });
       return;
     }
     if (confirm(`Are you sure you want to delete city "${name}"? Workshops under it may need reassignment.`)) {
@@ -134,7 +166,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
   const handleAddWorkshopSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!isSuperAdmin) {
-      alert('Only Superadmin can add new workshops.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Permission Denied',
+        message: 'Only Superadmin can add new workshops.',
+      });
       return;
     }
 
@@ -142,13 +178,21 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
     const targetCityId = newWsCityId || (allCities[0]?.id ?? '');
 
     if (!newWsName.trim() || !targetCityId) {
-      alert('Workshop Name and Associated City are required!');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Missing Fields',
+        message: 'Workshop Name and Associated City are required.',
+      });
       return;
     }
 
     const city = allCities.find(c => c.id === targetCityId);
     if (!city) {
-      alert('Please select a valid operational City for this workshop.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Invalid City',
+        message: 'Please select a valid operational City for this workshop.',
+      });
       return;
     }
 
@@ -179,7 +223,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
 
   const handleDeleteWorkshopClick = (id: string, name: string) => {
     if (!isSuperAdmin) {
-      alert('Only Superadmin can delete workshops.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Permission Denied',
+        message: 'Only Superadmin can delete workshops.',
+      });
       return;
     }
     if (confirm(`Are you sure you want to delete workshop "${name}"?`)) {
@@ -192,7 +240,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
     if (confirm('DANGER: Clear all demo data (Cities, Workshops, Employees, Job Cards)? This allows you to set up everything fresh from scratch.')) {
       clearAllDemoData();
       refreshData();
-      alert('All demo data cleared. You can now add cities, workshops, and employees fresh!');
+      dispatchToastNotification({
+        type: 'SUCCESS',
+        title: 'Demo Data Cleared',
+        message: 'You can now add cities, workshops, and employees fresh.',
+      });
     }
   };
 
@@ -311,7 +363,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
               onClick={() => {
                 const freshCities = getCities();
                 if (freshCities.length === 0) {
-                  alert('Please add at least one Operational City first before creating a workshop.');
+                  dispatchToastNotification({
+                    type: 'WARNING',
+                    title: 'City Required First',
+                    message: 'Please add at least one Operational City before creating a workshop.',
+                  });
                   setActiveTab('CITIES');
                   setShowAddCity(true);
                   return;

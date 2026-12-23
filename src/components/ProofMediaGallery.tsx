@@ -27,7 +27,7 @@ import {
 } from 'lucide-react';
 import { JobCard, ProofMediaItem, ProofMediaCategory, AuthUser, JobAttachment } from '../types';
 import { getCategoryBadgeInfo, downloadProofMedia, shareProofOnWhatsApp } from '../lib/supabaseStorage';
-import { deleteProofMediaFromJobCard, deleteAttachmentFromJobCard } from '../lib/storage';
+import { deleteProofMediaFromJobCard, deleteAttachmentFromJobCard, dispatchToastNotification } from '../lib/storage';
 import { uploadJobAttachment, SUPABASE_STORAGE_FREE_TIER_INFO } from '../lib/storageService';
 
 interface ProofMediaGalleryProps {
@@ -183,7 +183,11 @@ export function ProofMediaGallery({
         onProgress: (p) => setAttachmentProgress(p)
       });
     } catch (err: any) {
-      alert(`Attachment upload failed: ${err.message || 'Error uploading file'}`);
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Attachment Upload Failed',
+        message: err.message || 'Error uploading file',
+      });
     } finally {
       setIsAttaching(false);
       setAttachmentProgress(0);

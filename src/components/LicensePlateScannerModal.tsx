@@ -17,6 +17,7 @@ import {
   Settings
 } from 'lucide-react';
 import { isNativeMobile, getApiUrl } from '../lib/mobileBridge';
+import { dispatchToastNotification } from '../lib/storage';
 
 interface LicensePlateScannerModalProps {
   isOpen: boolean;
@@ -389,11 +390,19 @@ export function LicensePlateScannerModal({
                       const cleaned = serverUrl.trim();
                       if (cleaned) {
                         localStorage.setItem('autocraft_api_server_url', cleaned);
-                        alert(`API Server URL saved: ${cleaned}`);
+                        dispatchToastNotification({
+                          type: 'SUCCESS',
+                          title: 'API Server URL Saved',
+                          message: cleaned,
+                        });
                         setShowServerConfig(false);
                       } else {
                         localStorage.removeItem('autocraft_api_server_url');
-                        alert('Reset to relative paths fallback.');
+                        dispatchToastNotification({
+                          type: 'SUCCESS',
+                          title: 'API Server Reset',
+                          message: 'Using relative paths fallback.',
+                        });
                         setShowServerConfig(false);
                       }
                     }}

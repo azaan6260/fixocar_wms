@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { CarModelRecord, FuelType } from '../types';
-import { getCarModels, saveCarModels, addCarModel, updateCarModel, deleteCarModel, getCarMakes, getAuthUser } from '../lib/storage';
+import { getCarModels, saveCarModels, addCarModel, updateCarModel, deleteCarModel, getCarMakes, getAuthUser, dispatchToastNotification } from '../lib/storage';
 import { FUEL_TYPE_CONFIG } from '../lib/carModelsData';
 import { FuelTypeBadge } from './FuelTypeBadge';
 import { 
@@ -207,12 +207,20 @@ export const CarModelsManagementView: React.FC<CarModelsManagementViewProps> = (
   const handleSaveModel = (e: React.FormEvent) => {
     e.preventDefault();
     if (!formMake.trim() || !formModel.trim()) {
-      alert('Please enter both Make and Model name.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Missing Model Info',
+        message: 'Please enter both Make and Model name.',
+      });
       return;
     }
 
     if (formFuelTypes.length === 0) {
-      alert('Please select at least one supported Fuel Type.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Fuel Type Required',
+        message: 'Please select at least one supported Fuel Type.',
+      });
       return;
     }
 

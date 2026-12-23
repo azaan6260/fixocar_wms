@@ -304,7 +304,15 @@ export function mergeJobCardsWithLocal(remoteCards: JobCard[], localCards: JobCa
       isUrgent: remoteCard.isUrgent !== undefined ? remoteCard.isUrgent : Boolean(localCard.isUrgent),
       huddleNotes: remoteCard.huddleNotes || localCard.huddleNotes,
       qcChecklist: (remoteCard.qcChecklist && remoteCard.qcChecklist.length > 0) ? remoteCard.qcChecklist : localCard.qcChecklist,
-      comments: (remoteCard.comments && remoteCard.comments.length > 0) ? remoteCard.comments : localCard.comments
+      comments: (remoteCard.comments && remoteCard.comments.length > 0) ? remoteCard.comments : localCard.comments,
+      bayName: remoteCard.bayName || localCard.bayName,
+      nextServiceDueDate: remoteCard.nextServiceDueDate || localCard.nextServiceDueDate,
+      insuranceCompany: remoteCard.insuranceCompany || localCard.insuranceCompany,
+      policyNumber: remoteCard.policyNumber || localCard.policyNumber,
+      claimNumber: remoteCard.claimNumber || localCard.claimNumber,
+      surveyorName: remoteCard.surveyorName || localCard.surveyorName,
+      surveyorStatus: remoteCard.surveyorStatus || localCard.surveyorStatus,
+      deductibleAmount: remoteCard.deductibleAmount ?? localCard.deductibleAmount
     }));
   }
 
@@ -1224,7 +1232,15 @@ export async function syncFromSupabase(): Promise<SyncResult> {
           qcChecklist,
           comments,
           createdAt: c.created_at || c.createdAt || new Date().toISOString(),
-          estimatedCompletionDate: c.estimated_completion_date || c.estimatedCompletionDate
+          estimatedCompletionDate: c.estimated_completion_date || c.estimatedCompletionDate,
+          bayName: c.bay_name || c.bayName || undefined,
+          nextServiceDueDate: c.next_service_due_date || c.nextServiceDueDate || undefined,
+          insuranceCompany: c.insurance_company || c.insuranceCompany || undefined,
+          policyNumber: c.policy_number || c.policyNumber || undefined,
+          claimNumber: c.claim_number || c.claimNumber || undefined,
+          surveyorName: c.surveyor_name || c.surveyorName || undefined,
+          surveyorStatus: c.surveyor_status || c.surveyorStatus || undefined,
+          deductibleAmount: c.deductible_amount != null ? Number(c.deductible_amount) : c.deductibleAmount
         };
       });
 
@@ -1811,6 +1827,14 @@ export async function pushLocalDataToSupabase(): Promise<{
       advance_paid: card.advancePaid || 0,
       qc_passed: card.qcPassed || false,
       qc_notes: card.qcNotes || null,
+      bay_name: card.bayName || null,
+      next_service_due_date: card.nextServiceDueDate || null,
+      insurance_company: card.insuranceCompany || null,
+      policy_number: card.policyNumber || null,
+      claim_number: card.claimNumber || null,
+      surveyor_name: card.surveyorName || null,
+      surveyor_status: card.surveyorStatus || null,
+      deductible_amount: card.deductibleAmount != null ? card.deductibleAmount : null,
       updated_at: new Date().toISOString()
     };
 
