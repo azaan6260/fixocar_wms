@@ -3,6 +3,7 @@ import { JobCard, StandardServicePackage, TaskCategory, SpecializedTeam, Employe
 import { STANDARD_PACKAGES } from '../lib/mockData';
 import { getApiUrl } from '../lib/mobileBridge';
 import { createJobCard, getActiveJobCardForRegNo, getDefaultWorkshopForCreation, normalizeRegNo, getCities, getWorkshops, getVehicleCheckIns, createVehicleCheckIn, updateVehicleCheckIn, updateJobCard, getAuthUser, dispatchToastNotification } from '../lib/storage';
+import { CrmLookupMatch, findRepeatInLocalHistory, findRepeatInSupabaseCrm, syncCustomerAndVehicleToCrm } from '../lib/crm';
 import { JobAllotmentPipeline, AllocatedTaskItem } from './JobAllotmentPipeline';
 import { PaintBatchAllotmentControl } from './PaintBatchAllotmentControl';
 import { AddCustomJobModal, CustomJobData } from './AddCustomJobModal';
@@ -151,6 +152,44 @@ export function CreateJobCardModal({
 
   const [workOrderNo, setWorkOrderNo] = useState<string>(initialParsed.workOrderNo);
   const [workOrderNotes, setWorkOrderNotes] = useState<string>(initialParsed.workOrderNotes);
+  const [crmMatch, setCrmMatch] = useState<CrmLookupMatch | null>(null);
+  const [crmDismissed, setCrmDismissed] = useState(false);
+  const [initialStage, setInitialStage] = useState<'ESTIMATE_PENDING' | 'IN_PROGRESS'>(
+    initialParsed.isCars24 ? 'IN_PROGRESS' : 'ESTIMATE_PENDING'
+  );
+
+  // Sync default starting stage when switching Cars24 vs Retail
+  useEffect(() => {
+    setInitialStage(isCars24 ? 'IN_PROGRESS' : 'ESTIMATE_PENDING');
+  }, [isCars24]);
+
+  // Debounced CRM repeat customer / vehicle lookup (local history instantly + live Supabase CRM)
+  useEffect(() => {
+    if (!isOpen) return;
+    const cleanReg = normalizeRegNo(typeof regNo === 'string' ? regNo : '');
+    const cleanPhone = customerPhone.replace(/\D/g, '').slice(-10);
+    if (cleanReg.length < 6 && cleanPhone.length < 10) {
+      setCrmMatch(null);
+      setCrmDismissed(false);
+      return;
+    }
+
+    let cancelled = false;
+    const localHit = findRepeatInLocalHistory({ regNo: cleanReg, phone: cleanPhone });
+    if (localHit) setCrmMatch(localHit);
+
+    const timer = setTimeout(async () => {
+      const remoteHit = await findRepeatInSupabaseCrm({ regNo: cleanReg, phone: cleanPhone });
+      if (!cancelled) {
+        setCrmMatch(remoteHit);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isOpen, regNo, customerPhone]);
 
   // Load cities & workshops on open and auto-select based on Check-In or assigned staff location
   useEffect(() => {
@@ -473,13 +512,19 @@ export function CreateJobCardModal({
         customerPhone,
         checkInDriverName: isCars24 ? 'Cars24 Delivery Driver' : customerName,
         checkInDriverPhone: customerPhone,
-        checkInPhotoWithDriverUrl: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&w=800&q=80',
+        checkInPhotoWithDriverUrl: undefined,
         checkInNotes: 'Checked in at workshop counter during Job Card creation.',
         status: 'JOB_CARD_CREATED',
       });
     }
 
     const nowStr = new Date().toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' });
+    const workshopManager =
+      employees.find((e) => e.role === 'FLOOR_MANAGER' && e.workshopId === selectedWorkshopId) ||
+      employees.find((e) => e.role === 'FLOOR_MANAGER') ||
+      employees.find((e) => e.workshopId === selectedWorkshopId) ||
+      employees[0];
+    const resolvedInitialStatus = tasks.length === 0 ? 'INSPECTION' : initialStage;
 
     const newJobCard = createJobCard({
       cityId: selectedCityId,
@@ -504,17 +549,17 @@ export function CreateJobCardModal({
         mileage: Number(mileage),
       },
       customer: {
-        id: `cust-${Date.now().toString().slice(-4)}`,
+        id: crmMatch?.customerId || `cust-${Date.now().toString().slice(-4)}`,
         name: customerName,
         phone: customerPhone,
         email: customerEmail,
         address: customerAddress || 'Workshop Counter Check-in',
       },
-      status: 'IN_PROGRESS',
+      status: resolvedInitialStatus,
       serviceType,
       packageName: serviceType === 'STANDARD_PACKAGE' ? selectedPackage?.name : 'Custom Workshop Repair',
-      floorManagerId: employees.find(e => e.role === 'FLOOR_MANAGER')?.id || employees[0]?.id,
-      floorManagerName: employees.find(e => e.role === 'FLOOR_MANAGER')?.name || employees[0]?.name,
+      floorManagerId: workshopManager?.id,
+      floorManagerName: workshopManager?.name,
       pickupRequested,
       deliveryRequested,
       discount: 0,
@@ -634,6 +679,25 @@ export function CreateJobCardModal({
       status: 'JOB_CARD_CREATED',
       jobCardId: newJobCard.id,
     }));
+
+    // Non-blocking CRM sync into Supabase customers & vehicles tables
+    void syncCustomerAndVehicleToCrm({
+      regNo: formattedRegNo,
+      make,
+      model,
+      variant,
+      fuelType,
+      year: Number(year) || undefined,
+      color,
+      vin,
+      odometer: Number(mileage) || undefined,
+      customerName,
+      customerPhone,
+      customerEmail,
+      customerAddress,
+      isCars24,
+      workshopId: selectedWorkshopId || undefined,
+    });
 
     onCardCreated(newJobCard);
     onClose();
@@ -877,6 +941,57 @@ export function CreateJobCardModal({
                           >
                             Yes, Prefill Details
                           </button>
+                        </div>
+                      </div>
+                    )}
+                    {!activeDuplicateCard && !typedCheckInMatch && crmMatch && !crmDismissed && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs flex items-start gap-2">
+                        <User className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <p className="font-bold">
+                            Repeat Customer Found ({crmMatch.previousVisits} previous visit{crmMatch.previousVisits === 1 ? '' : 's'})
+                          </p>
+                          <p className="text-[11px] mt-0.5 truncate">
+                            {crmMatch.customerName || 'Customer'} • {crmMatch.make} {crmMatch.model}
+                            {crmMatch.lastOdometer ? ` • Last Odo: ${crmMatch.lastOdometer.toLocaleString('en-IN')} km` : ''}
+                          </p>
+                          <div className="mt-1.5 flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (crmMatch.regNo && !regNo.trim()) setRegNo(crmMatch.regNo);
+                                if (crmMatch.make) setMake(crmMatch.make);
+                                if (crmMatch.model) setModel(crmMatch.model);
+                                if (crmMatch.variant) setVariant(crmMatch.variant);
+                                if (crmMatch.fuelType) setFuelType(crmMatch.fuelType);
+                                if (crmMatch.color) setColor(crmMatch.color);
+                                if (crmMatch.year) setYear(crmMatch.year);
+                                if (crmMatch.vin) setVin(crmMatch.vin);
+                                if (crmMatch.lastOdometer) setMileage(crmMatch.lastOdometer);
+                                if (crmMatch.customerName) setCustomerName(crmMatch.customerName);
+                                if (crmMatch.customerPhone) setCustomerPhone(crmMatch.customerPhone);
+                                if (crmMatch.customerEmail) setCustomerEmail(crmMatch.customerEmail);
+                                if (crmMatch.customerAddress) setCustomerAddress(crmMatch.customerAddress);
+                                if (typeof crmMatch.isCars24 === 'boolean') setIsCars24(crmMatch.isCars24);
+                                setCrmDismissed(true);
+                                dispatchToastNotification({
+                                  type: 'SUCCESS',
+                                  title: 'Repeat Customer Auto-Filled',
+                                  message: `Loaded saved details for ${crmMatch.customerName || crmMatch.regNo}.`,
+                                });
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-[10px] transition-colors cursor-pointer"
+                            >
+                              Auto-Fill Details
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setCrmDismissed(true)}
+                              className="px-2 py-1 rounded-lg text-[10px] font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-200/50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              Dismiss
+                            </button>
+                          </div>
                         </div>
                       </div>
                     )}
@@ -1520,11 +1635,21 @@ export function CreateJobCardModal({
                 type="button"
                 onClick={() => {
                   if (!regNo.trim() || !customerName.trim() || !customerPhone.trim()) {
-                    alert('Please enter Registration Number, Customer Name, and Phone Number.');
+                    dispatchToastNotification({
+                      type: 'WARNING',
+                      title: 'Missing Required Details',
+                      message: 'Please enter Registration Number, Customer Name, and Phone Number.',
+                    });
                     return;
                   }
                   if (isStrictDuplicateBlocked && activeDuplicateCard) {
-                    alert(`🚫 Duplicate Active Job Card Blocked!\nVehicle ${regNo.toUpperCase().trim()} already has active Job Card ${activeDuplicateCard.id} (Status: ${activeDuplicateCard.status}).\n\nOnly 1 active job card is permitted per vehicle.`);
+                    dispatchToastNotification({
+                      type: 'WARNING',
+                      title: 'Duplicate Active Job Card Blocked',
+                      message: `${regNo.toUpperCase().trim()} already has active Job Card ${activeDuplicateCard.id} (${activeDuplicateCard.status}).`,
+                      vehicleReg: regNo.toUpperCase().trim(),
+                      jobCardId: activeDuplicateCard.id,
+                    });
                     return;
                   }
                   setStep(2);
@@ -1541,20 +1666,52 @@ export function CreateJobCardModal({
                   : 'Continue to Task Allotments →'}
               </button>
             ) : (
-              <button
-                type="submit"
-                disabled={isStrictDuplicateBlocked}
-                className={`px-6 py-2.5 rounded-xl font-extrabold text-xs transition-colors shadow-md flex items-center gap-2 ${
-                  isStrictDuplicateBlocked
-                    ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
-                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                }`}
-              >
-                <CheckCircle2 className="w-4 h-4" />
-                {isDuplicateCardIncomplete && activeDuplicateCard
-                  ? `Save & Allot ${activeDuplicateCard.id}`
-                  : 'Create Job Card'}
-              </button>
+              <div className="flex items-center gap-2 flex-wrap justify-end">
+                {tasks.length > 0 && !isDuplicateCardIncomplete && (
+                  <div className="inline-flex rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setInitialStage('ESTIMATE_PENDING')}
+                      className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                        initialStage === 'ESTIMATE_PENDING'
+                          ? 'bg-amber-500 text-slate-950'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Estimate
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setInitialStage('IN_PROGRESS')}
+                      className={`px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                        initialStage === 'IN_PROGRESS'
+                          ? 'bg-blue-600 text-white'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      Start WIP
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="submit"
+                  disabled={isStrictDuplicateBlocked}
+                  className={`px-6 py-2.5 rounded-xl font-extrabold text-xs transition-colors shadow-md flex items-center gap-2 ${
+                    isStrictDuplicateBlocked
+                      ? 'bg-slate-300 dark:bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                      : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                  }`}
+                >
+                  <CheckCircle2 className="w-4 h-4" />
+                  {isDuplicateCardIncomplete && activeDuplicateCard
+                    ? `Save & Allot ${activeDuplicateCard.id}`
+                    : tasks.length === 0
+                    ? 'Create (Check-In)'
+                    : initialStage === 'ESTIMATE_PENDING'
+                    ? 'Create as Estimate'
+                    : 'Create & Start Work'}
+                </button>
+              </div>
             )}
           </div>
 

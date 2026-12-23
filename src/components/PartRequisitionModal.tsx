@@ -5,7 +5,8 @@ import {
   getInventoryItems, 
   consumeRequisitionPart, 
   updateJobCard,
-  saveInventoryItems 
+  saveInventoryItems,
+  dispatchToastNotification
 } from '../lib/storage';
 import { 
   X, 
@@ -98,7 +99,11 @@ export function PartRequisitionModal({
         targetTask = card.tasks[0];
         targetTaskId = targetTask.id;
       } else {
-        alert('Please create at least one task on the job card first.');
+        dispatchToastNotification({
+          type: 'WARNING',
+          title: 'Add a Task First',
+          message: 'Please create at least one task on the job card before requesting parts.',
+        });
         return;
       }
     }
@@ -121,7 +126,13 @@ export function PartRequisitionModal({
     setPartNumber('');
     setSuggestedPrice('');
     setReason('');
-    alert('Part Requisition submitted successfully! Sent to Floor Manager for approval.');
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'Part Requisition Submitted',
+      message: 'Sent to Floor Manager for approval.',
+      vehicleReg: card.vehicle.registrationNumber,
+      jobCardId: card.id,
+    });
     if (onSuccess) onSuccess();
     setActiveTab('history');
   };
@@ -131,7 +142,11 @@ export function PartRequisitionModal({
     if (!selectedInventoryItem) return;
 
     if (selectedInventoryItem.stockQuantity < inventoryQty) {
-      alert(`Insufficient stock! Only ${selectedInventoryItem.stockQuantity} ${selectedInventoryItem.unit} available in inventory.`);
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Insufficient Stock',
+        message: `Only ${selectedInventoryItem.stockQuantity} ${selectedInventoryItem.unit} available in inventory.`,
+      });
       return;
     }
 
@@ -141,7 +156,11 @@ export function PartRequisitionModal({
     }
 
     if (!targetTaskId) {
-      alert('Please create at least one task on the job card first.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Add a Task First',
+        message: 'Please create at least one task on the job card before consuming stock.',
+      });
       return;
     }
 
@@ -162,7 +181,13 @@ export function PartRequisitionModal({
     // 2. Mark consumed
     consumeRequisitionPart(card.id, targetTaskId, req.id, currentEmployeeId, currentEmployeeName);
 
-    alert(`Successfully fitted & consumed ${inventoryQty}x ${selectedInventoryItem.name}!`);
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'Part Consumed from Stock',
+      message: `Fitted ${inventoryQty}x ${selectedInventoryItem.name}.`,
+      vehicleReg: card.vehicle.registrationNumber,
+      jobCardId: card.id,
+    });
     setSelectedInventoryItem(null);
     setInventoryQty(1);
     if (onSuccess) onSuccess();

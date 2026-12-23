@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { JobCard, QCCheckitem } from '../types';
-import { updateQCChecklist } from '../lib/storage';
+import { updateQCChecklist, dispatchToastNotification } from '../lib/storage';
 import { 
   X, 
   ShieldCheck, 
@@ -55,7 +55,13 @@ export function FloorManagerQCModal({
 
   const handleSave = () => {
     updateQCChecklist(card.id, checklist, qcNotes);
-    alert('Quality Inspection audit saved!');
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'QC Inspection Saved',
+      message: `${card.vehicle.registrationNumber} quality audit updated.`,
+      vehicleReg: card.vehicle.registrationNumber,
+      jobCardId: card.id,
+    });
     onClose();
   };
 

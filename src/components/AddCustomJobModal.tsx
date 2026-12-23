@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { X, Wrench, Building2, UserCheck, Hammer, DollarSign, ShieldCheck, Sparkles, Check, Calculator } from 'lucide-react';
 import { TaskCategory, SpecializedTeam, Employee, Vendor, StandardJob } from '../types';
-import { getStandardJobs, addStandardJob } from '../lib/storage';
+import { getStandardJobs, addStandardJob, dispatchToastNotification } from '../lib/storage';
 
 export interface CustomJobData {
   title: string;
@@ -160,7 +160,11 @@ export function AddCustomJobModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
-      alert('Please enter a valid job title.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Job Title Required',
+        message: 'Please enter a valid job title.',
+      });
       return;
     }
 
