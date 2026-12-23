@@ -1653,24 +1653,13 @@ export async function pushLocalDataToSupabase(): Promise<{
   }
   lastPushedLocalStoreSignature = localSignature;
 
-  // Sync to central backend server first
-  try {
-    await fetch('/api/central/store', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: localSignature
-    });
-  } catch (centralPushErr) {
-    console.warn('[SYNC_TRACE] Push to central store warning:', centralPushErr);
-  }
-
   const client = getSupabaseClient();
   if (!client) {
     return {
-      success: true,
-      message: 'Synced with central server store.',
+      success: false,
+      message: 'Supabase is not connected.',
       details: { cities: cities.length, workshops: workshops.length, employees: employees.length, vendors: vendors.length, jobCards: jobCards.length },
-      errors: []
+      errors: ['Database not connected']
     };
   }
 

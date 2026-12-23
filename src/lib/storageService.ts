@@ -483,75 +483,32 @@ export async function uploadJobAttachment(
   const storagePath = `${safeJobCardId}/${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${cleanExt}`;
   const contentType = uploadBlob.type || (fileType === 'video' ? 'video/mp4' : 'image/webp');
 
-  // 4. Upload to Supabase Storage
-  let publicUrl = '';
+  // 4. Upload directly to Supabase Storage (works on Vercel, Android/iOS APKs, and localhost)
   const supabase = getSupabaseClient();
-
-  if (supabase && supabase.storage) {
-    try {
-      if (onProgress) onProgress(55);
-      const { data: uploadData, error: uploadErr } = await supabase.storage
-        .from(bucket)
-        .upload(storagePath, uploadBlob, {
-          contentType,
-          upsert: true
-        });
-
-      if (!uploadErr && uploadData) {
-        publicUrl = getPublicAttachmentUrl(storagePath, bucket);
-        if (onProgress) onProgress(85);
-      } else if (uploadErr) {
-        console.warn('[STORAGE_SERVICE] Direct client upload returned error, trying server fallback:', uploadErr);
-      }
-    } catch (err) {
-      console.warn('[STORAGE_SERVICE] Direct upload failed, falling back to server route:', err);
-    }
+  if (!supabase || !supabase.storage) {
+    throw new Error('Database not connected. Connect Supabase and sign in before uploading attachments.');
   }
 
-  // Fallback to Server API route
-  if (!publicUrl) {
-    if (onProgress) onProgress(60);
-    const base64Data = await blobToBase64(uploadBlob);
-    if (onProgress) onProgress(75);
-
-    const res = await fetch('/api/supabase/storage/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bucket,
-        jobCardId,
-        taskId,
-        taskTitle,
-        fileName: `${Date.now()}_attachment.${cleanExt}`,
-        contentType,
-        fileBase64: base64Data,
-        title: caption || `${fileType === 'video' ? 'Video' : 'Photo'} Attachment`,
-        category,
-        notes: caption,
-        capturedByEmployeeId: uploader.id,
-        capturedByEmployeeName: uploader.name,
-        mediaType: fileType,
-        uploader,
-        originalSize,
-        compressedSize,
-        compressionRatio
-      })
+  if (onProgress) onProgress(55);
+  const { data: uploadData, error: uploadErr } = await supabase.storage
+    .from(bucket)
+    .upload(storagePath, uploadBlob, {
+      contentType,
+      upsert: true,
     });
 
-    const responseText = await res.text();
-    let data: any = null;
-    try {
-      data = JSON.parse(responseText);
-    } catch (parseErr) {
-      console.error('[STORAGE_UPLOAD] Non-JSON response received:', responseText.substring(0, 160));
-      throw new Error(`Server returned non-JSON response (${res.status} ${res.statusText}). Please retry.`);
-    }
-
-    if (!res.ok || !data.success || !data.publicUrl) {
-      throw new Error(data?.error || `Storage upload rejected (${res.status} ${res.statusText})`);
-    }
-    publicUrl = data.publicUrl;
+  if (uploadErr || !uploadData) {
+    console.error('[STORAGE_SERVICE] Direct upload error:', uploadErr);
+    throw new Error(
+      uploadErr?.message || 'Storage upload failed. Please ensure you are signed in and online.'
+    );
   }
+
+  const publicUrl = getPublicAttachmentUrl(storagePath, bucket);
+  if (!publicUrl) {
+    throw new Error('Upload succeeded but public URL could not be generated.');
+  }
+  if (onProgress) onProgress(85);
 
   // 5. Construct JobAttachment metadata
   const attachmentId = `att-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`;

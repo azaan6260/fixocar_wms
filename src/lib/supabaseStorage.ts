@@ -158,97 +158,36 @@ export async function uploadProofMedia(params: UploadProofMediaParams): Promise<
   const cleanFileName = fileName || (file instanceof File ? file.name : `proof_${Date.now()}.${resolvedExt}`);
   const contentType = uploadBlob.type || (mediaType === 'video' ? 'video/mp4' : 'image/webp');
 
-  // Try direct Supabase client upload first if available
+  // Upload directly to Supabase Storage (works across Vercel, Android/iOS APKs, and localhost)
   const supabase = getSupabaseClient();
-  let publicUrl = '';
-  let storagePath = '';
+  if (!supabase || !supabase.storage) {
+    throw new Error('Database not connected. Connect Supabase and sign in before uploading proof media.');
+  }
 
   const safeJobCardId = String(jobCardId).replace(/[^a-zA-Z0-9_-]/g, '_');
-  storagePath = `${safeJobCardId}/${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${resolvedExt}`;
+  const storagePath = `${safeJobCardId}/${Date.now()}_${Math.random().toString(36).substring(2, 6)}.${resolvedExt}`;
 
-  let uploadedDirectly = false;
-
-  if (supabase && supabase.storage) {
-    try {
-      if (onProgress) onProgress(45);
-      const { data: uploadResult, error: uploadErr } = await supabase.storage
-        .from('job-attachments')
-        .upload(storagePath, uploadBlob, {
-          contentType,
-          upsert: true
-        });
-
-      if (!uploadErr && uploadResult) {
-        const { data: urlData } = supabase.storage.from('job-attachments').getPublicUrl(storagePath);
-        if (urlData?.publicUrl) {
-          publicUrl = urlData.publicUrl;
-          uploadedDirectly = true;
-          if (onProgress) onProgress(80);
-        }
-      }
-    } catch (err) {
-      console.warn('[STORAGE_CLIENT] Direct client upload failed, falling back to server API:', err);
-    }
-  }
-
-  // Fallback or primary server API route
-  if (!uploadedDirectly || !publicUrl) {
-    if (onProgress) onProgress(50);
-    const base64Data = await fileToBase64(uploadBlob);
-    if (onProgress) onProgress(75);
-
-    const res = await fetchCentralApi('/api/supabase/storage/upload', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        bucket: 'job-attachments',
-        jobCardId,
-        taskId,
-        taskTitle,
-        fileName: cleanFileName,
-        contentType,
-        fileBase64: base64Data,
-        title,
-        category,
-        notes,
-        capturedByEmployeeId,
-        capturedByEmployeeName,
-        mediaType,
-        originalSize,
-        compressedSize,
-        compressionRatio,
-        durationSeconds,
-        uploader: {
-          id: capturedByEmployeeId,
-          name: capturedByEmployeeName || 'Workshop Staff',
-          role: 'STAFF'
-        }
-      })
+  if (onProgress) onProgress(45);
+  const { data: uploadResult, error: uploadErr } = await supabase.storage
+    .from('job-attachments')
+    .upload(storagePath, uploadBlob, {
+      contentType,
+      upsert: true,
     });
 
-    const responseText = await res.text();
-    let data: any = null;
-    try {
-      data = JSON.parse(responseText);
-    } catch (parseErr) {
-      console.error('[STORAGE_UPLOAD] Received non-JSON response:', responseText.substring(0, 160));
-      throw new Error(`Server returned HTML (${res.status} ${res.statusText}) instead of JSON. The backend server is initializing or route is loading. Please tap Retry.`);
-    }
-
-    if (!res.ok || !data.success || !data.mediaItem) {
-      throw new Error(data?.error || `Upload failed with status ${res.status}: ${res.statusText}`);
-    }
-
-    if (onProgress) onProgress(100);
-    // Add to local job card state
-    addProofMediaToJobCard(jobCardId, data.mediaItem);
-
-    if (data.attachment) {
-      addAttachmentToJobCard(jobCardId, data.attachment);
-    }
-
-    return data.mediaItem;
+  if (uploadErr || !uploadResult) {
+    console.error('[STORAGE_CLIENT] Direct upload failed:', uploadErr);
+    throw new Error(
+      uploadErr?.message || 'Proof upload failed. Please ensure you are signed in and online.'
+    );
   }
+
+  const { data: urlData } = supabase.storage.from('job-attachments').getPublicUrl(storagePath);
+  const publicUrl = urlData?.publicUrl || '';
+  if (!publicUrl) {
+    throw new Error('Upload succeeded but public URL could not be generated.');
+  }
+  if (onProgress) onProgress(80);
 
   // If uploaded directly via Supabase client, build media item and update local state
   const newItem: ProofMediaItem = {
@@ -303,19 +242,6 @@ export async function uploadProofMedia(params: UploadProofMediaParams): Promise<
   if (onProgress) onProgress(100);
   addProofMediaToJobCard(jobCardId, newItem);
   addAttachmentToJobCard(jobCardId, newAttachment);
-
-  // Sync to server central store
-  fetch('/api/central-store/sync', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      entity: 'jobCards',
-      action: 'UPDATE_PROOF_MEDIA',
-      jobCardId,
-      mediaItem: newItem,
-      attachment: newAttachment
-    })
-  }).catch(() => {});
 
   return newItem;
 }
