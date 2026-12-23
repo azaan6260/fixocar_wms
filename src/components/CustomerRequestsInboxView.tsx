@@ -24,6 +24,7 @@ import {
 import { recordJobCardPayment } from '../lib/paymentLedger';
 import { dispatchToastNotification, getJobCards, updateJobCard } from '../lib/storage';
 import { getWhatsAppShareUrl } from '../lib/invoiceMetrics';
+import { subscribeToStaffInboxRealtime } from '../lib/realtimePortal';
 import { FuelType } from '../types';
 
 interface CustomerRequestsInboxViewProps {
@@ -73,6 +74,10 @@ export function CustomerRequestsInboxView({
 
   useEffect(() => {
     loadInbox();
+    return subscribeToStaffInboxRealtime({
+      onChange: () => void loadInbox(),
+      showToasts: false,
+    });
   }, [loadInbox]);
 
   const handleConvertBooking = async (b: ServiceBookingRow) => {

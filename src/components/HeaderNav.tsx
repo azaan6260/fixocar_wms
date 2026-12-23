@@ -15,6 +15,7 @@ import {
   dispatchToastNotification
 } from '../lib/storage';
 import { useI18n } from '../lib/i18n';
+import { fetchPendingInboxCounts, subscribeToStaffInboxRealtime } from '../lib/realtimePortal';
 import {
   Wrench,
   LayoutDashboard,
@@ -164,9 +165,40 @@ export function HeaderNav({
       (ws.cityName && ws.cityName.toLowerCase().includes(wsSearch.toLowerCase()))
   );
 
+  const [onlineInboxCount, setOnlineInboxCount] = useState(0);
+
   useEffect(() => {
     setAuthUser(getAuthUser());
     setBiometricBinding(getSavedBiometricBinding());
+  }, [currentRole]);
+
+  useEffect(() => {
+    const canSeeInbox =
+      currentRole === 'SUPER_ADMIN' ||
+      currentRole === 'ADMIN' ||
+      currentRole === 'FLOOR_MANAGER' ||
+      currentRole === 'SERVICE_ADVISOR';
+    if (!canSeeInbox) {
+      setOnlineInboxCount(0);
+      return;
+    }
+
+    let cancelled = false;
+    const refreshCounts = async () => {
+      const counts = await fetchPendingInboxCounts();
+      if (!cancelled) setOnlineInboxCount(counts.total);
+    };
+    void refreshCounts();
+
+    const unsubscribe = subscribeToStaffInboxRealtime({
+      onChange: () => void refreshCounts(),
+      showToasts: true,
+    });
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, [currentRole]);
 
   const handleRegisterBiometric = async () => {
@@ -321,7 +353,7 @@ export function HeaderNav({
   const operationsModules = [
     { id: 'daily-huddle', label: 'Daily Huddle', desc: 'Urgent jobs & daily workshop standup', icon: Flame },
     { id: 'customers', label: 'Customers & Vehicles', desc: 'Repeat visits, spend & service due reminders', icon: Users },
-    { id: 'online-requests', label: 'Bookings & Enquiries', desc: 'Website bookings, leads & UPI payment claims', icon: MessageSquare },
+    { id: 'online-requests', label: 'Bookings & Enquiries', desc: 'Website bookings, leads & UPI payment claims', icon: MessageSquare, badge: onlineInboxCount },
     { id: 'ai-agent', label: 'AI Co-Pilot', desc: 'Workshop assistant & quick answers', icon: Bot },
     { id: 'part-basket', label: 'Part Order Basket', desc: 'Approve & order technician spare parts', icon: ShoppingBag },
     { id: 'inventory', label: 'Parts & Inventory', desc: 'Stock levels, SKUs & consumption logs', icon: Boxes },
@@ -947,6 +979,11 @@ export function HeaderNav({
                 >
                   <Boxes className="w-3.5 h-3.5 text-indigo-500" />
                   <span>Operations & Parts</span>
+                  {onlineInboxCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black leading-none">
+                      {onlineInboxCount}
+                    </span>
+                  )}
                   <ChevronDown className="w-3.5 h-3.5 opacity-60" />
                 </button>
 
@@ -960,6 +997,7 @@ export function HeaderNav({
                       {operationsModules.map(mod => {
                         const Icon = mod.icon;
                         const active = activeTab === mod.id;
+                        const modBadge = (mod as any).badge || 0;
                         return (
                           <button
                             key={mod.id}
@@ -977,8 +1015,15 @@ export function HeaderNav({
                             <div className={`p-1.5 rounded-lg shrink-0 ${active ? 'bg-blue-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400'}`}>
                               <Icon className="w-4 h-4" />
                             </div>
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold">{mod.label}</div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold flex items-center justify-between gap-2">
+                                <span>{mod.label}</span>
+                                {modBadge > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-black leading-none shrink-0">
+                                    {modBadge}
+                                  </span>
+                                )}
+                              </div>
                               <div className="text-[10px] text-slate-500 dark:text-slate-400 leading-snug">{mod.desc}</div>
                             </div>
                           </button>
@@ -1132,6 +1177,13 @@ export function HeaderNav({
                       <Icon className="w-4 h-4" />
                       <span>{item.label}</span>
                     </div>
+                    {((item as any).badge || 0) > 0 && (
+                      <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black leading-none ${
+                        isActive ? 'bg-white text-blue-700' : 'bg-rose-500 text-white'
+                      }`}>
+                        {(item as any).badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
