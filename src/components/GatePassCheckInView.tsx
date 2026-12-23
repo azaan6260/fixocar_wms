@@ -1388,14 +1388,22 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
                       disabled={isGateCheckInBlocked}
                       onClick={() => {
                         if (!regNo.trim()) {
-                          alert('Please enter or scan registration number.');
+                          dispatchToastNotification({
+                            type: 'WARNING',
+                            title: 'Registration Required',
+                            message: 'Please enter or scan the vehicle registration number.',
+                          });
                           return;
                         }
                         if (isGateCheckInBlocked) {
                           return;
                         }
                         if (!isCars24 && (!customerName.trim() || !customerPhone.trim())) {
-                          alert('Please enter customer name and phone number.');
+                          dispatchToastNotification({
+                            type: 'WARNING',
+                            title: 'Customer Details Required',
+                            message: 'Please enter customer name and phone number.',
+                          });
                           return;
                         }
                         setCheckInStep(2);
@@ -1509,7 +1517,11 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
                       type="button"
                       onClick={() => {
                         if (!make.trim() || !model.trim()) {
-                          alert('Please select vehicle make and model.');
+                          dispatchToastNotification({
+                            type: 'WARNING',
+                            title: 'Vehicle Model Required',
+                            message: 'Please select vehicle make and model.',
+                          });
                           return;
                         }
                         setCheckInStep(3);
@@ -1775,7 +1787,11 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
                       type="button"
                       onClick={() => {
                         if (!exitDriverName.trim()) {
-                          alert('Please enter pickup driver name.');
+                          dispatchToastNotification({
+                            type: 'WARNING',
+                            title: 'Pickup Driver Required',
+                            message: 'Please enter the pickup driver name.',
+                          });
                           return;
                         }
                         setCheckOutStep(2);

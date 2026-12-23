@@ -39,6 +39,8 @@ import { AddCustomJobModal } from './AddCustomJobModal';
 import { QuickCustomTaskBar } from './QuickCustomTaskBar';
 import { WORKFLOW_STAGES, getWorkflowStageIndex } from '../lib/workflow';
 import { getWorkshopWhatsAppUrl } from '../lib/whatsappTemplates';
+import { calculateCardInvoiceMetrics } from '../lib/invoiceMetrics';
+import { fetchPaymentsForJobCard, recordJobCardPayment, JobPaymentRecord } from '../lib/paymentLedger';
 import { mapPanelToStandardJob, getPanelEnvironmentRates, matchTaskToPanelDef, formatPaintTaskTitle } from '../lib/panelMappingHelper';
 import { DigitalSignaturePad } from './DigitalSignaturePad';
 import { triggerSuccessHaptic } from '../lib/mobileBridge';
@@ -104,7 +106,8 @@ import {
   Play,
   HelpCircle,
   ClipboardCheck,
-  Trash2
+  Trash2,
+  Wallet
 } from 'lucide-react';
 
 import { TaskDetailCard } from './TaskDetailCard';
@@ -201,6 +204,21 @@ export function JobCardDetailView({
   const [selectedProofTaskId, setSelectedProofTaskId] = useState<string | undefined>(undefined);
   const [isVehiclePhotosModalOpen, setIsVehiclePhotosModalOpen] = useState(false);
   const [isPrintSummaryOpen, setIsPrintSummaryOpen] = useState(false);
+  const [isCollectPaymentOpen, setIsCollectPaymentOpen] = useState(false);
+  const [collectAmount, setCollectAmount] = useState('');
+  const [collectMode, setCollectMode] = useState<'UPI' | 'CASH' | 'CARD' | 'BANK_TRANSFER'>('UPI');
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
+  const [paymentHistory, setPaymentHistory] = useState<JobPaymentRecord[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    fetchPaymentsForJobCard(card.id).then((rows) => {
+      if (active) setPaymentHistory(rows);
+    });
+    return () => {
+      active = false;
+    };
+  }, [card.id]);
 
   // Manager Tabs
   const [activeManagerTab, setActiveManagerTab] = useState<'huddle' | 'tasks' | 'approvals' | 'proof' | 'consumption' | 'qc' | 'delivery' | 'invoice' | 'history'>('tasks');
@@ -431,16 +449,61 @@ export function JobCardDetailView({
 
   const totalConsumedCost = consumedItemsList.reduce((sum, item) => sum + item.totalCost, 0);
 
-  // Billing calculations
-  const totalTaskPrice = card.tasks
-    .filter(t => t.isCustomerApproved !== false)
-    .reduce((sum, t) => sum + (t.customerPrice || 0), 0);
+  // Unified GST-accurate billing calculations (respects GST-inclusive rates & skips pending/rejected extra work)
+  const invoiceMetrics = useMemo(() => calculateCardInvoiceMetrics(card), [card]);
+  const grandTotal = invoiceMetrics.grandTotal;
+  const balanceDue = invoiceMetrics.balanceDue;
 
-  const discountVal = card.discount || 0;
-  const taxableAmount = Math.max(0, totalTaskPrice - discountVal);
-  const taxVal = Math.round((taxableAmount * (card.taxRate || 18)) / 100);
-  const grandTotal = taxableAmount + taxVal;
-  const balanceDue = Math.max(0, grandTotal - (card.advancePaid || 0));
+  const handleSaveJobCardPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amount = Number(collectAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Invalid Payment Amount',
+        message: 'Enter a valid amount greater than ₹0.',
+      });
+      return;
+    }
+
+    setIsSavingPayment(true);
+    const nextPaid = (card.advancePaid || 0) + amount;
+    const remaining = Math.max(0, grandTotal - nextPaid);
+    const result = await recordJobCardPayment({
+      jobCardId: card.id,
+      workshopId: card.workshopId,
+      amount,
+      paymentMode: collectMode,
+      notes: remaining <= 0.5 ? 'Final settlement (Paid in Full)' : 'Counter payment',
+    });
+
+    updateJobCard(card.id, (prev) => ({
+      ...prev,
+      advancePaid: nextPaid,
+    }));
+
+    if (result.record) {
+      setPaymentHistory((prev) => [result.record!, ...prev]);
+    }
+
+    setIsSavingPayment(false);
+    setIsCollectPaymentOpen(false);
+    setCollectAmount('');
+
+    dispatchToastNotification({
+      type: result.success ? 'SUCCESS' : 'WARNING',
+      title: !result.success
+        ? 'Updated Locally Only'
+        : remaining <= 0.5
+        ? 'Invoice Paid in Full'
+        : 'Payment Recorded',
+      message: result.success
+        ? `₹${Math.round(amount).toLocaleString('en-IN')} (${collectMode}) saved to ledger for ${card.vehicle.registrationNumber}.`
+        : `Ledger sync failed: ${result.error || 'Database error'}. Advance updated locally.`,
+      vehicleReg: card.vehicle.registrationNumber,
+      jobCardId: card.id,
+    });
+  };
 
   // Speech summary
   const handlePlayHeaderSpeech = () => {
@@ -522,9 +585,16 @@ export function JobCardDetailView({
   };
 
   const handleAssignDeliveryDriver = () => {
-    const driver = employees.find(e => e.role === 'DELIVERY_BOY') || employees[0];
+    const driver =
+      employees.find((e) => e.role === 'DELIVERY_BOY' && e.workshopId === card.workshopId) ||
+      employees.find((e) => e.role === 'DELIVERY_BOY') ||
+      employees[0];
     if (!driver) {
-      alert('No delivery driver available.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'No Delivery Driver Available',
+        message: 'Add a Delivery Boy employee in Team before dispatching.',
+      });
       return;
     }
 
@@ -537,19 +607,25 @@ export function JobCardDetailView({
       deliveryBoyName: driver.name,
       deliveryBoyPhone: driver.phone,
       type: 'DELIVERY',
-      pickupAddress: 'AutoCraft Workshop Central Bay 4',
-      deliveryAddress: card.customer.address || 'Customer Residence',
+      pickupAddress: card.workshopName || 'FixoCar Workshop',
+      deliveryAddress: card.customer.address || 'Customer Location',
       status: 'OUT_FOR_DELIVERY',
       totalAmountDue: balanceDue,
-      paymentStatus: 'PENDING',
-      currentLat: 37.7749,
-      currentLng: -122.4194,
-      destinationLat: 37.7833,
-      destinationLng: -122.4167,
-      etaMinutes: 22,
+      paymentStatus: balanceDue <= 0.5 ? 'COLLECTED' : 'PENDING',
+      currentLat: 0,
+      currentLng: 0,
+      destinationLat: 0,
+      destinationLng: 0,
+      etaMinutes: 25,
     });
 
-    alert(`Vehicle dispatched out for delivery with driver ${driver.name}!`);
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'Dispatched for Delivery',
+      message: `${card.vehicle.registrationNumber} assigned to ${driver.name}.`,
+      vehicleReg: card.vehicle.registrationNumber,
+      jobCardId: card.id,
+    });
   };
 
   return (
@@ -788,6 +864,17 @@ export function JobCardDetailView({
                     </button>
                   )}
 
+                  {(card.status === 'CREATED' || card.status === 'INSPECTION') && !card.isCars24 && (
+                    <button
+                      type="button"
+                      onClick={() => handleStageTransition('ESTIMATE_PENDING', 'Estimate Pending Approval')}
+                      className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-sm cursor-pointer active:scale-95"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      <span>Prepare Estimate →</span>
+                    </button>
+                  )}
+
                   {(card.status === 'CREATED' || card.status === 'INSPECTION' || card.status === 'JOB_ALLOCATED') && (
                     <button
                       type="button"
@@ -908,13 +995,53 @@ export function JobCardDetailView({
                 </div>
 
                 {isManagerOrHigher && (
-                  <div>
-                    <span className="text-slate-400 font-medium">Total (incl. GST):</span>
-                    <p className="font-extrabold text-sm text-emerald-400">₹{grandTotal.toLocaleString('en-IN')}</p>
-                    <p className="text-[11px] text-slate-400">Advance: ₹{(card.advancePaid || 0).toLocaleString('en-IN')}</p>
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-slate-400 font-medium">Total (incl. GST):</span>
+                      {balanceDue > 0.5 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCollectAmount(String(Math.round(balanceDue)));
+                            setCollectMode('UPI');
+                            setIsCollectPaymentOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer"
+                        >
+                          <Wallet className="w-3 h-3" />
+                          Collect Pay
+                        </button>
+                      )}
+                    </div>
+                    <p className="font-extrabold text-sm text-emerald-400">₹{Math.round(grandTotal).toLocaleString('en-IN')}</p>
+                    <p className="text-[11px] text-slate-400">
+                      Paid: ₹{Math.round(card.advancePaid || 0).toLocaleString('en-IN')} •{' '}
+                      <span className={balanceDue > 0.5 ? 'text-amber-400 font-bold' : 'text-emerald-400 font-bold'}>
+                        {balanceDue > 0.5 ? `Due: ₹${Math.round(balanceDue).toLocaleString('en-IN')}` : 'Paid in Full'}
+                      </span>
+                    </p>
                   </div>
                 )}
               </div>
+
+              {/* Compact Payment Ledger History Strip */}
+              {isManagerOrHigher && paymentHistory.length > 0 && (
+                <div className="bg-slate-900 px-4 py-2.5 rounded-2xl border border-slate-800 flex items-center gap-2 overflow-x-auto text-[11px]">
+                  <span className="inline-flex items-center gap-1 text-emerald-400 font-bold whitespace-nowrap shrink-0">
+                    <Wallet className="w-3.5 h-3.5" />
+                    Ledger ({paymentHistory.length}):
+                  </span>
+                  {paymentHistory.slice(0, 6).map((pay) => (
+                    <span
+                      key={pay.id}
+                      className="px-2.5 py-1 rounded-lg bg-slate-800 border border-slate-700 text-slate-200 font-mono whitespace-nowrap shrink-0"
+                    >
+                      ₹{Math.round(pay.amount).toLocaleString('en-IN')} · {pay.paymentMode} ·{' '}
+                      {new Date(pay.paidAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* Associated Gate Pass & Work Order Summary */}
               {(card.workOrderNo || card.workOrderNotes || card.checkInDriverName) && (
@@ -2257,15 +2384,43 @@ export function JobCardDetailView({
             </div>
 
             <form onSubmit={handleExecuteGateCheckOut} className="p-6 space-y-4 text-xs overflow-y-auto">
-              <div className="bg-emerald-500/10 border border-emerald-500/30 p-3 rounded-2xl space-y-1 text-emerald-300">
-                <span className="font-bold flex items-center gap-1 text-xs">
-                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                  Pre-Delivery Inspection Complete & Invoice Ready
-                </span>
-                <p className="text-[11px] text-slate-300">
-                  Verify the driver picking up the car and capture the departure verification photo with driver.
-                </p>
-              </div>
+              {!card.isCars24 && balanceDue > 0.5 ? (
+                <div className="bg-amber-500/15 border border-amber-500/40 p-3 rounded-2xl space-y-2 text-amber-200">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <span className="font-black flex items-center gap-1.5 text-xs text-amber-300">
+                        <AlertTriangle className="w-4 h-4 text-amber-400" />
+                        Unpaid Balance: ₹{Math.round(balanceDue).toLocaleString('en-IN')}
+                      </span>
+                      <p className="text-[11px] text-amber-100/80 mt-0.5">
+                        Collect payment before handing over keys, or proceed only if credit handover is approved.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsGateCheckOutOpen(false);
+                        setCollectAmount(String(Math.round(balanceDue)));
+                        setCollectMode('UPI');
+                        setIsCollectPaymentOpen(true);
+                      }}
+                      className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+                    >
+                      Collect Pay
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="bg-emerald-500/10 border border-emerald-500/30 p-3 rounded-2xl space-y-1 text-emerald-300">
+                  <span className="font-bold flex items-center gap-1 text-xs">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                    Pre-Delivery Inspection Complete & Invoice Ready
+                  </span>
+                  <p className="text-[11px] text-slate-300">
+                    Verify the driver picking up the car and capture the departure verification photo with driver.
+                  </p>
+                </div>
+              )}
 
               <div>
                 <label className="text-slate-300 font-bold block mb-1">Pickup Driver Name *</label>
@@ -2444,6 +2599,86 @@ export function JobCardDetailView({
           card={card}
           onClose={() => setIsPrintSummaryOpen(false)}
         />
+      )}
+
+      {/* Quick Collect Payment Modal (writes to public.payment_records) */}
+      {isCollectPaymentOpen && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveJobCardPayment}
+            className="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm p-5 space-y-4 shadow-2xl text-white"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="font-black text-base flex items-center gap-2">
+                  <Wallet className="w-4 h-4 text-emerald-400" />
+                  Collect Payment
+                </h3>
+                <p className="text-[11px] text-slate-400 font-mono">
+                  {card.vehicle.registrationNumber} · Due ₹{Math.round(balanceDue).toLocaleString('en-IN')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCollectPaymentOpen(false)}
+                className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="font-bold text-slate-300 block">Amount Received (₹)</label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                value={collectAmount}
+                onChange={(e) => setCollectAmount(e.target.value)}
+                required
+                className="w-full p-2.5 rounded-xl bg-slate-800 border border-slate-700 font-mono font-bold text-sm text-white"
+              />
+            </div>
+
+            <div className="space-y-2 text-xs">
+              <label className="font-bold text-slate-300 block">Payment Mode</label>
+              <div className="grid grid-cols-4 gap-1.5">
+                {(['UPI', 'CASH', 'CARD', 'BANK_TRANSFER'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setCollectMode(mode)}
+                    className={`py-2 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                      collectMode === mode
+                        ? 'bg-emerald-600 text-white border-emerald-500'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}
+                  >
+                    {mode === 'BANK_TRANSFER' ? 'BANK' : mode}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setIsCollectPaymentOpen(false)}
+                className="px-4 py-2 rounded-xl bg-slate-800 text-slate-300 font-bold text-xs cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSavingPayment}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isSavingPayment ? 'Saving...' : 'Save to Ledger'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

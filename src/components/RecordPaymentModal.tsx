@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { PaymentMode } from '../types';
-import { recordContractorPayment, recordVendorPayment, getEmployees, getVendors } from '../lib/storage';
+import { recordContractorPayment, recordVendorPayment, getEmployees, getVendors, dispatchToastNotification } from '../lib/storage';
 import { X, DollarSign, CreditCard, CheckCircle2, AlertCircle, Building2, User } from 'lucide-react';
 
 interface RecordPaymentModalProps {
@@ -39,7 +39,11 @@ export function RecordPaymentModal({
     e.preventDefault();
     const numAmount = Number(amount);
     if (!numAmount || numAmount <= 0) {
-      alert('Please enter a valid payment amount (> 0).');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Invalid Amount',
+        message: 'Please enter a valid payment amount (> ₹0).',
+      });
       return;
     }
 
@@ -70,11 +74,20 @@ export function RecordPaymentModal({
         });
       }
 
+      dispatchToastNotification({
+        type: 'SUCCESS',
+        title: 'Payment Recorded',
+        message: `₹${numAmount.toLocaleString('en-IN')} (${paymentMode}) recorded for ${nameToUse}.`,
+      });
       if (onPaymentRecorded) onPaymentRecorded();
       onClose();
     } catch (err) {
       console.error(err);
-      alert('Error recording payment.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Payment Error',
+        message: 'Error recording payment. Please try again.',
+      });
     } finally {
       setIsSubmitting(false);
     }
