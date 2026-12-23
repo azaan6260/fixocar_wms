@@ -53,6 +53,7 @@ import {
 } from '../lib/customerPortalApi';
 import { CustomerAuthPanel } from './CustomerAuthPanel';
 import { dispatchToastNotification } from '../lib/storage';
+import { subscribeToCustomerGarageRealtime } from '../lib/realtimePortal';
 
 interface CustomerWebsiteProps {
   onOpenStaffLogin: () => void;
@@ -205,6 +206,13 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
     });
     return () => sub.subscription.unsubscribe();
   }, [loadCatalog, loadCustomerGarage]);
+
+  useEffect(() => {
+    if (!sessionUserId) return;
+    return subscribeToCustomerGarageRealtime(() => {
+      void loadCustomerGarage();
+    });
+  }, [sessionUserId, loadCustomerGarage]);
 
   const serviceCategories = useMemo(() => {
     const set = new Set<string>();
