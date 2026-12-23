@@ -337,8 +337,46 @@ export async function syncEmployeeToSupabaseAuth(
   employee: Employee,
   newPassword?: string,
   action: 'create' | 'update' | 'delete' = 'update'
-): Promise<{ success: boolean; authSynced?: boolean; message?: string }> {
-  // Always delegate privileged Auth Admin operations to the backend server
+): Promise<{ success: boolean; authSynced?: boolean; employee?: Employee; message?: string; error?: string }> {
+  // Primary path: Supabase Edge Function (works identically on Vercel, Android APK, iOS, and localhost)
+  const client = getSupabaseClient();
+  if (client) {
+    try {
+      const { data: sessionData } = await client.auth.getSession();
+      if (sessionData?.session?.access_token) {
+        const { data, error } = await client.functions.invoke('manage-employee', {
+          body: {
+            action,
+            employee,
+            newPassword: newPassword || undefined,
+          },
+        });
+        if (data && typeof data === 'object' && 'success' in data) {
+          return {
+            success: Boolean((data as any).success),
+            authSynced: Boolean((data as any).authSynced),
+            employee: (data as any).employee,
+            message: (data as any).message,
+            error: (data as any).error,
+          };
+        }
+        if (error) {
+          // Extract real JSON error message from FunctionsHttpError if available
+          let msg = error.message || 'Edge Function request failed';
+          const ctx: any = (error as any).context;
+          if (ctx && typeof ctx.json === 'function') {
+            const errJson = await ctx.json().catch(() => null);
+            if (errJson?.error) msg = errJson.error;
+          }
+          return { success: false, authSynced: false, error: msg, message: msg };
+        }
+      }
+    } catch (fnErr: any) {
+      console.warn('[MANAGE_EMPLOYEE] Edge Function invoke error:', fnErr);
+    }
+  }
+
+  // Secondary path: self-hosted Express server (only when running server.ts locally/VPS)
   try {
     const res = await fetch(getApiUrl('/api/supabase/admin/sync-user'), {
       method: 'POST',
@@ -356,7 +394,8 @@ export async function syncEmployeeToSupabaseAuth(
         return {
           success: Boolean(data.success),
           authSynced: Boolean(data.authSynced),
-          message: data.message || data.error
+          message: data.message || data.error,
+          error: data.success ? undefined : (data.error || data.message)
         };
       }
     }
@@ -364,7 +403,12 @@ export async function syncEmployeeToSupabaseAuth(
     console.warn('Server sync endpoint exception:', err);
   }
 
-  return { success: false, authSynced: false, message: 'Failed to sync employee via backend server' };
+  return {
+    success: false,
+    authSynced: false,
+    error: 'Please sign in with an Admin or Manager Supabase account to save staff to the database.',
+    message: 'Failed to sync employee to Supabase.'
+  };
 }
 
 /**

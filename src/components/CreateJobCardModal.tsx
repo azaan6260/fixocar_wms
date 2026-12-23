@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { JobCard, StandardServicePackage, TaskCategory, SpecializedTeam, Employee, Vendor, City, Workshop, FuelType } from '../types';
 import { STANDARD_PACKAGES } from '../lib/mockData';
 import { getApiUrl } from '../lib/mobileBridge';
-import { createJobCard, getActiveJobCardForRegNo, getDefaultWorkshopForCreation, normalizeRegNo, getCities, getWorkshops, getVehicleCheckIns, createVehicleCheckIn, updateVehicleCheckIn, updateJobCard, getAuthUser } from '../lib/storage';
+import { createJobCard, getActiveJobCardForRegNo, getDefaultWorkshopForCreation, normalizeRegNo, getCities, getWorkshops, getVehicleCheckIns, createVehicleCheckIn, updateVehicleCheckIn, updateJobCard, getAuthUser, dispatchToastNotification } from '../lib/storage';
 import { JobAllotmentPipeline, AllocatedTaskItem } from './JobAllotmentPipeline';
 import { PaintBatchAllotmentControl } from './PaintBatchAllotmentControl';
 import { AddCustomJobModal, CustomJobData } from './AddCustomJobModal';
@@ -428,14 +428,24 @@ export function CreateJobCardModal({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!safeRegStr.trim() || !customerName.trim() || !customerPhone.trim()) {
-      alert('Please fill in vehicle registration number, customer name, and phone number.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Missing Required Details',
+        message: 'Please enter vehicle registration number, customer name, and phone number.',
+      });
       return;
     }
 
     const formattedRegNo = safeRegStr.toUpperCase().trim();
     const existingActive = getActiveJobCardForRegNo(formattedRegNo);
     if (existingActive && existingActive.tasks && existingActive.tasks.length > 0) {
-      alert(`🚫 Duplicate Job Card Blocked!\nVehicle ${formattedRegNo} already has an active Job Card (${existingActive.id} - Status: ${existingActive.status}).\n\nOnly 1 active job card is allowed per vehicle at a time. Please complete or check out the existing card first.`);
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Duplicate Active Job Card Blocked',
+        message: `${formattedRegNo} already has active Job Card ${existingActive.id}. Complete or deliver it before opening a new one.`,
+        vehicleReg: formattedRegNo,
+        jobCardId: existingActive.id,
+      });
       return;
     }
 

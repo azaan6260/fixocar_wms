@@ -23,17 +23,17 @@ export function PaintBatchAllotmentControl({
   vehicleReg,
   isCars24
 }: PaintBatchAllotmentControlProps) {
-  // Filter painters and denters from employee list
+  // Filter strictly by Paint/Painter and Denting/Denter roles (no longer mixing MECHANIC in both)
   const painters = employees.filter(
-    e => e.role === 'PAINTER' || e.specializedTeam === 'Paint' || e.role === 'MECHANIC'
+    e => e.role === 'PAINTER' || e.specializedTeam === 'Paint'
   );
   const denters = employees.filter(
-    e => e.role === 'DENTER' || e.specializedTeam === 'Denting' || e.role === 'MECHANIC'
+    e => e.role === 'DENTER' || e.specializedTeam === 'Denting'
   );
 
-  // Fallback lists if specific roles are empty
-  const availablePainters = painters.length > 0 ? painters : employees;
-  const availableDenters = denters.length > 0 ? denters : employees;
+  // Fallback only if workshop has zero dedicated painters/denters
+  const availablePainters = painters.length > 0 ? painters : employees.filter(e => e.role !== 'CUSTOMER' && e.role !== 'VENDOR');
+  const availableDenters = denters.length > 0 ? denters : employees.filter(e => e.role !== 'CUSTOMER' && e.role !== 'VENDOR');
 
   // Determine initial common painter & denter if all tasks match
   const firstPainterId = paintTasks[0]?.assignedToId;
@@ -77,30 +77,30 @@ export function PaintBatchAllotmentControl({
   };
 
   return (
-    <div className="p-4 rounded-2xl bg-gradient-to-r from-purple-900/90 via-slate-900 to-indigo-950 text-white border border-purple-500/30 shadow-xl space-y-3">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-purple-800/50 pb-3">
+    <div className="fc-card p-4 space-y-3">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center text-purple-300 shrink-0">
-            <Users className="w-5 h-5" />
+          <div className="w-9 h-9 rounded-xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+            <Users className="w-4 h-4" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-extrabold text-sm text-purple-200">
-                Vehicle Paint & Dent Batch Allotment
+            <div className="flex items-center gap-2 flex-wrap">
+              <h3 className="font-bold text-sm text-slate-900 dark:text-white">
+                Batch Allot Paint & Dent Panels
               </h3>
-              <span className="px-2 py-0.5 rounded-full bg-purple-500/30 text-purple-300 border border-purple-400/40 font-mono font-bold text-[10px]">
-                {paintTasks.length} Panel{paintTasks.length === 1 ? '' : 's'} Total
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono font-bold text-[10px]">
+                {paintTasks.length} panel{paintTasks.length === 1 ? '' : 's'}
               </span>
             </div>
-            <p className="text-[11px] text-purple-300/80 mt-0.5">
-              Select <span className="font-bold text-white">1 Painter & 1 Denter</span> below — all {paintTasks.length} paint panels on this vehicle are allotted automatically.
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+              Assign 1 Painter & 1 Denter to apply across all {paintTasks.length} selected paint panels at once.
             </p>
           </div>
         </div>
 
         {vehicleReg && (
           <div className="text-right shrink-0">
-            <span className="font-mono text-xs font-black text-amber-300 bg-slate-900/80 px-2.5 py-1 rounded-lg border border-amber-500/30">
+            <span className="font-mono text-xs font-bold text-slate-900 dark:text-amber-300 bg-slate-100 dark:bg-slate-800 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700">
               {vehicleReg}
             </span>
           </div>
@@ -110,9 +110,9 @@ export function PaintBatchAllotmentControl({
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 items-end">
         {/* Painter Dropdown */}
         <div className="space-y-1">
-          <label className="text-[11px] font-bold text-purple-300 flex items-center gap-1.5">
-            <Paintbrush className="w-3.5 h-3.5 text-purple-400" />
-            <span>Primary Painter (All Paint Panels)</span>
+          <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Paintbrush className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+            <span>Painter (All Paint Panels)</span>
           </label>
           <select
             value={selectedPainterId}
@@ -121,9 +121,9 @@ export function PaintBatchAllotmentControl({
               setSelectedPainterId(nextPainterId);
               applyAllotmentNow(nextPainterId, selectedDenterId);
             }}
-            className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900 border border-purple-500/40 text-white font-medium focus:ring-2 focus:ring-purple-400 focus:outline-none"
+            className="fc-input text-xs font-semibold py-2"
           >
-            <option value="">-- Select Painter for All Panels --</option>
+            <option value="">-- Select Painter --</option>
             {availablePainters.map(p => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.role || 'Painter'})
@@ -134,9 +134,9 @@ export function PaintBatchAllotmentControl({
 
         {/* Denter Dropdown */}
         <div className="space-y-1">
-          <label className="text-[11px] font-bold text-orange-300 flex items-center gap-1.5">
-            <Hammer className="w-3.5 h-3.5 text-orange-400" />
-            <span>Primary Denter (All Dent Prep)</span>
+          <label className="text-[11px] font-bold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+            <Hammer className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            <span>Denter (All Dent Prep)</span>
           </label>
           <select
             value={selectedDenterId}
@@ -145,9 +145,9 @@ export function PaintBatchAllotmentControl({
               setSelectedDenterId(nextDenterId);
               applyAllotmentNow(selectedPainterId, nextDenterId);
             }}
-            className="w-full px-3 py-2 text-xs rounded-xl bg-slate-900 border border-orange-500/40 text-white font-medium focus:ring-2 focus:ring-orange-400 focus:outline-none"
+            className="fc-input text-xs font-semibold py-2"
           >
-            <option value="">-- Select Denter for All Panels --</option>
+            <option value="">-- Select Denter --</option>
             {availableDenters.map(d => (
               <option key={d.id} value={d.id}>
                 {d.name} ({d.role || 'Denter'})

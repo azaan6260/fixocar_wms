@@ -17,6 +17,7 @@ import {
   getWhatsAppShareUrl,
   CardInvoiceMetrics,
 } from '../lib/invoiceMetrics';
+import { recordJobCardPayment } from '../lib/paymentLedger';
 import {
   FileText,
   Search,
@@ -174,7 +175,7 @@ export function InvoiceManagementView({ currentRole, onSelectJobCard }: InvoiceM
     setPaymentMode('UPI');
   };
 
-  const handleSaveQuickPayment = (e: React.FormEvent) => {
+  const handleSaveQuickPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!paymentTarget) return;
     const addAmount = Number(paymentAmount);
@@ -184,18 +185,36 @@ export function InvoiceManagementView({ currentRole, onSelectJobCard }: InvoiceM
     const nextPaid = (card.advancePaid || 0) + addAmount;
     const remaining = Math.max(0, paymentTarget.grandTotal - nextPaid);
 
+    const ledgerResult = await recordJobCardPayment({
+      jobCardId: card.id,
+      workshopId: card.workshopId,
+      amount: addAmount,
+      paymentMode,
+      notes: remaining <= 0.5 ? 'Final settlement (Paid in Full)' : 'Partial payment',
+    });
+
     updateJobCard(card.id, (prev) => ({
       ...prev,
       advancePaid: nextPaid,
     }));
 
-    dispatchToastNotification({
-      type: 'SUCCESS',
-      title: remaining <= 0.5 ? 'Invoice Paid in Full' : 'Payment Recorded',
-      message: `₹${Math.round(addAmount).toLocaleString('en-IN')} (${paymentMode}) recorded for ${card.vehicle.registrationNumber}.`,
-      vehicleReg: card.vehicle.registrationNumber,
-      jobCardId: card.id,
-    });
+    if (!ledgerResult.success) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Payment Updated Locally Only',
+        message: `₹${Math.round(addAmount).toLocaleString('en-IN')} (${paymentMode}) updated on job card, but ledger sync failed: ${ledgerResult.error || 'Database error'}.`,
+        vehicleReg: card.vehicle.registrationNumber,
+        jobCardId: card.id,
+      });
+    } else {
+      dispatchToastNotification({
+        type: 'SUCCESS',
+        title: remaining <= 0.5 ? 'Invoice Paid in Full' : 'Payment Recorded',
+        message: `₹${Math.round(addAmount).toLocaleString('en-IN')} (${paymentMode}) saved to ledger for ${card.vehicle.registrationNumber}.`,
+        vehicleReg: card.vehicle.registrationNumber,
+        jobCardId: card.id,
+      });
+    }
 
     setPaymentTarget(null);
     setPaymentAmount('');

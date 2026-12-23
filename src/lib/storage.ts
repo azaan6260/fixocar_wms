@@ -3132,13 +3132,13 @@ export function saveEmployees(employees: Employee[], skipPush = false) {
           name: emp.name,
           role: emp.role,
           phone: emp.phone,
-          email: emp.email || `${emp.id}@workshop.fixocar.com`,
+          email: emp.email || `${emp.id}@fixocar.com`,
           specialized_team: emp.specializedTeam,
           status: emp.status || 'AVAILABLE',
           active_jobs_count: emp.activeJobsCount || 0,
           avatar_url: emp.avatarUrl,
           login_id: emp.loginId,
-          password_hash: emp.password || '123456',
+          password_hash: null,
           base_salary: emp.baseSalary || 0,
           employment_type: emp.employmentType || 'PAYROLL',
           city_id: emp.cityId || null,
@@ -3148,55 +3148,76 @@ export function saveEmployees(employees: Employee[], skipPush = false) {
           updated_at: new Date().toISOString()
         };
 
-        client.from('employees').upsert(fullPayload).then(async ({ error }) => {
+        client.from('employees').upsert(fullPayload).then(({ error }) => {
           if (error) {
-            // If foreign key constraint or schema issue, retry with core fields to guarantee record reaches Supabase
-            if (error.message?.includes('foreign key') || error.message?.includes('fk_employees') || error.message?.includes('schema cache')) {
-              const fallbackPayload = {
-                id: emp.id,
-                name: emp.name,
-                role: emp.role,
-                phone: emp.phone,
-                email: emp.email || `${emp.id}@workshop.fixocar.com`,
-                specialized_team: emp.specializedTeam,
-                status: emp.status || 'AVAILABLE',
-                active_jobs_count: emp.activeJobsCount || 0,
-                avatar_url: emp.avatarUrl,
-                login_id: emp.loginId,
-                password_hash: emp.password || '123456',
-                base_salary: emp.baseSalary || 0,
-                employment_type: emp.employmentType || 'PAYROLL',
-                updated_at: new Date().toISOString()
-              };
-              const { error: fbErr } = await client.from('employees').upsert(fallbackPayload);
-              if (fbErr) {
-                console.error('Supabase fallback sync error (employees):', fbErr);
-              }
-            } else {
-              console.error('Supabase sync error (employees):', error);
-            }
+            console.error('Supabase sync error (employees):', error);
           }
         });
-
-        syncEmployeeToSupabaseAuth(emp, emp.password, 'update');
       });
     }
   }
+}
+
+function generateEmployeeId(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `emp-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `emp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export async function saveEmployeeAsync(
+  employee: Employee,
+  isNew: boolean
+): Promise<{ success: boolean; authSynced?: boolean; employee?: Employee; message?: string; error?: string }> {
+  const empWithId: Employee = {
+    ...employee,
+    id: !isNew && employee.id ? employee.id : generateEmployeeId(),
+    email: (employee.email || '').trim().toLowerCase(),
+    loginId: (employee.email || employee.loginId || '').trim().toLowerCase(),
+  };
+
+  // Primary: call manage-employee Edge Function (writes both public.employees & auth.users atomically)
+  const res = await syncEmployeeToSupabaseAuth(empWithId, empWithId.password, isNew ? 'create' : 'update');
+  if (res.success) {
+    const persisted = res.employee ? { ...empWithId, ...res.employee, password: '' } : { ...empWithId, password: '' };
+    const list = getAllEmployees();
+    const idx = list.findIndex(e => e.id === persisted.id);
+    if (idx >= 0) list[idx] = persisted;
+    else list.push(persisted);
+    localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(list));
+    notifyStoreChange();
+    return { success: true, authSynced: res.authSynced, employee: persisted, message: res.message };
+  }
+
+  return {
+    success: false,
+    authSynced: false,
+    error: res.error || res.message || 'Could not save employee to Supabase database.',
+  };
+}
+
+export async function deleteEmployeeAsync(
+  emp: Employee
+): Promise<{ success: boolean; error?: string; message?: string }> {
+  const res = await syncEmployeeToSupabaseAuth(emp, undefined, 'delete');
+  if (res.success) {
+    const remaining = getAllEmployees().filter(e => e.id !== emp.id);
+    localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(remaining));
+    notifyStoreChange();
+    return { success: true, message: res.message || 'Employee deleted.' };
+  }
+  return { success: false, error: res.error || res.message || 'Could not delete employee.' };
 }
 
 export function createEmployee(employee: Omit<Employee, 'id'>): Employee {
   const employees = getAllEmployees();
   const newEmp: Employee = {
     ...employee,
-    id: `emp-${Date.now().toString().slice(-4)}`
+    id: generateEmployeeId()
   };
   employees.push(newEmp);
   saveEmployees(employees, false);
-  syncEmployeeToSupabaseAuth(newEmp, newEmp.password, 'create').then((res) => {
-    if (res && res.message) {
-      console.log('Employee Auth create response:', res.message);
-    }
-  });
+  syncEmployeeToSupabaseAuth(newEmp, newEmp.password, 'create');
   return newEmp;
 }
 
@@ -3207,11 +3228,7 @@ export function updateEmployee(id: string, updates: Partial<Employee>) {
     const updatedEmp = { ...employees[index], ...updates };
     employees[index] = updatedEmp;
     saveEmployees(employees, false);
-    syncEmployeeToSupabaseAuth(updatedEmp, updatedEmp.password, 'update').then((res) => {
-      if (res && res.message) {
-        console.log('Employee Auth update response:', res.message);
-      }
-    });
+    syncEmployeeToSupabaseAuth(updatedEmp, updatedEmp.password, 'update');
   }
 }
 
@@ -3223,13 +3240,7 @@ export function deleteEmployee(id: string) {
   localStorage.setItem(STORAGE_KEYS.EMPLOYEES, JSON.stringify(remaining));
   notifyStoreChange();
 
-  const client = getSupabaseClient();
-  if (client && emp) {
-    client.from('employees').delete().eq('id', id).then(({ error }) => {
-      if (error) {
-        console.error('Supabase delete error (employees):', error);
-      }
-    });
+  if (emp) {
     syncEmployeeToSupabaseAuth(emp, undefined, 'delete');
   }
 }

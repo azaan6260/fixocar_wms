@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { UserRole, Employee, AttendanceRecord, SalaryRecord, SpecializedTeam, Workshop } from '../types';
 import { 
-  getEmployees, createEmployee, updateEmployee, deleteEmployee,
+  getEmployees, saveEmployeeAsync, deleteEmployeeAsync,
   getAttendances, createAttendance,
   getSalaries, createSalaryRecord, updateSalaryStatus,
   getWorkshops, subscribeToStore, getAuthUser, dispatchToastNotification
 } from '../lib/storage';
+import { getSupabaseClient } from '../lib/supabaseClient';
 import {
   isAdminRole,
   isManagerRole,
@@ -40,6 +41,8 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
   const [isSupabaseModalOpen, setIsSupabaseModalOpen] = useState(false);
   const [showRoleGuide, setShowRoleGuide] = useState(false);
   const [workshopFilter, setWorkshopFilter] = useState<string>('ALL');
+  const [isSavingEmployee, setIsSavingEmployee] = useState(false);
+  const [saveEmployeeError, setSaveEmployeeError] = useState<string | null>(null);
 
   const [activeTab, setActiveTab] = useState<'DIRECTORY' | 'ATTENDANCE' | 'PAYROLL'>('DIRECTORY');
   const [employmentFilter, setEmploymentFilter] = useState<'ALL' | 'PAYROLL' | 'CONTRACT'>('ALL');
@@ -87,7 +90,7 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
     setWorkshops(getWorkshops());
   };
 
-  const handleSaveEmployee = (e: React.FormEvent) => {
+  const handleSaveEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingEmployee) return;
 
@@ -147,44 +150,111 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
       }
     }
 
-    if (isNewEmployee) {
-      createEmployee(draft as any);
-    } else {
-      updateEmployee(draft.id, draft);
+    setIsSavingEmployee(true);
+    setSaveEmployeeError(null);
+    const res = await saveEmployeeAsync(draft, isNewEmployee);
+    setIsSavingEmployee(false);
+
+    if (!res.success) {
+      setSaveEmployeeError(res.error || 'Failed to save employee to Supabase database.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Save Failed',
+        message: res.error || 'Could not save employee to Supabase database.'
+      });
+      return;
     }
+
     dispatchToastNotification({
-      type: 'SUCCESS',
-      title: isNewEmployee ? 'Employee Added' : 'Employee Updated',
-      message: `${draft.name} saved as ${ROLE_DESCRIPTIONS[draft.role]?.label || draft.role}.`
+      type: res.authSynced ? 'SUCCESS' : 'INFO',
+      title: isNewEmployee ? 'Employee Saved to Database' : 'Employee Updated',
+      message: res.message || `${draft.name} saved as ${ROLE_DESCRIPTIONS[draft.role]?.label || draft.role}.`
     });
     setEditingEmployee(null);
     setIsNewEmployee(false);
+    setSaveEmployeeError(null);
     refreshData();
   };
 
-  const handleDeleteEmployee = (emp: Employee) => {
+  const handleDeleteEmployee = async (emp: Employee) => {
     if (!canDeleteEmployee(currentRole, actorWorkshopId, emp)) return;
-    if (confirm(`Remove ${emp.name} from the staff directory?`)) {
-      deleteEmployee(emp.id);
-      refreshData();
+    if (!confirm(`Remove ${emp.name} from the database and Auth?`)) return;
+    const res = await deleteEmployeeAsync(emp);
+    if (!res.success) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Delete Failed',
+        message: res.error || 'Could not delete employee.'
+      });
+      return;
     }
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'Employee Removed',
+      message: `${emp.name} was deleted from the database.`
+    });
+    refreshData();
   };
 
-  const handleMarkAttendance = () => {
-    // Simulating marking attendance for "current user"
-    // In a real app we'd know who is logged in. 
-    // Here we just pick the first employee if none specified or mock it
-    const myEmpId = employees[0]?.id || 'emp-9999';
+  const handleMarkAttendance = async () => {
+    const myEmpId = authUser?.id || '';
+    if (!myEmpId) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Sign-In Required',
+        message: 'Please sign in with your staff account to mark attendance.'
+      });
+      return;
+    }
+
+    let locationLabel = 'Workshop (GPS unavailable)';
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, { timeout: 5000, enableHighAccuracy: true });
+        });
+        locationLabel = `LAT: ${pos.coords.latitude.toFixed(5)}, LNG: ${pos.coords.longitude.toFixed(5)}`;
+      } catch {
+        locationLabel = 'Workshop (GPS permission skipped)';
+      }
+    }
+
+    const today = new Date().toISOString().split('T')[0];
+    const nowTime = new Date().toLocaleTimeString();
+    const recordId = `att-${Date.now()}`;
+
     createAttendance({
       employeeId: myEmpId,
-      date: new Date().toISOString().split('T')[0],
-      clockInTime: new Date().toLocaleTimeString(),
+      date: today,
+      clockInTime: nowTime,
       status: 'PRESENT',
-      clockInLocation: 'Workshop Entrance - LAT: 19.0760, LNG: 72.8777',
-      photoUrl: 'https://images.unsplash.com/photo-1633332755192-727a05c4013d?w=100&h=100&fit=crop'
+      clockInLocation: locationLabel,
+      photoUrl: ''
     });
+
+    // Persist directly to Supabase public.attendance_records
+    const client = getSupabaseClient();
+    if (client) {
+      const { error } = await client.from('attendance_records').upsert({
+        id: recordId,
+        employee_id: myEmpId,
+        date: today,
+        clock_in_time: nowTime,
+        status: 'PRESENT',
+        clock_in_location: locationLabel,
+        photo_url: null
+      });
+      if (error) {
+        console.warn('Attendance Supabase save warning:', error.message);
+      }
+    }
+
     setMarkingAttendance(false);
-    alert('Attendance marked successfully with photo and location verified.');
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'Attendance Marked',
+      message: `${authUser?.name || 'Staff'} clocked in at ${nowTime}.`
+    });
     refreshData();
   };
 
@@ -953,12 +1023,14 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Work Email Address (For System Sign-In)</label>
-                    <input type="email" placeholder="e.g. employee@fixocar.com" value={editingEmployee.email || ''} onChange={e => setEditingEmployee({...editingEmployee, email: e.target.value, loginId: e.target.value})} className="w-full p-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono" />
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Work Email Address (Sign-In ID) *</label>
+                    <input type="email" required placeholder="e.g. employee@fixocar.com" value={editingEmployee.email || ''} onChange={e => setEditingEmployee({...editingEmployee, email: e.target.value, loginId: e.target.value})} className="w-full p-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100 font-mono" />
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Password</label>
-                    <input type="password" value={editingEmployee.password || ''} onChange={e => setEditingEmployee({...editingEmployee, password: e.target.value})} className="w-full p-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100" />
+                    <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      {isNewEmployee ? 'Initial Password (6+ chars for login)' : 'New Password (optional — leave blank to keep)'}
+                    </label>
+                    <input type="password" minLength={6} placeholder="Minimum 6 characters" value={editingEmployee.password || ''} onChange={e => setEditingEmployee({...editingEmployee, password: e.target.value})} className="w-full p-2.5 text-sm rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100" />
                   </div>
                   <div>
                     <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Monthly Base Salary (₹)</label>
@@ -967,12 +1039,29 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
                 </div>
               </div>
 
+              {saveEmployeeError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs font-semibold flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-500" />
+                  <span>{saveEmployeeError}</span>
+                </div>
+              )}
+
               <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-200 dark:border-slate-800">
-                <button type="button" onClick={() => setEditingEmployee(null)} className="px-5 py-2.5 rounded-xl text-sm font-bold text-slate-500 hover:text-slate-900 dark:hover:text-slate-100">
+                <button
+                  type="button"
+                  disabled={isSavingEmployee}
+                  onClick={() => { setEditingEmployee(null); setSaveEmployeeError(null); }}
+                  className="px-5 py-2.5 rounded-xl text-sm font-bold text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer disabled:opacity-50"
+                >
                   Cancel
                 </button>
-                <button type="submit" className="px-6 py-2.5 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-700 text-white shadow-md flex items-center gap-2">
-                  <Save className="w-4 h-4"/> Save Employee
+                <button
+                  type="submit"
+                  disabled={isSavingEmployee}
+                  className="px-6 py-2.5 rounded-xl text-sm font-bold bg-blue-600 hover:bg-blue-500 text-white shadow-sm flex items-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {isSavingEmployee ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+                  <span>{isSavingEmployee ? 'Saving to Database...' : 'Save Employee'}</span>
                 </button>
               </div>
             </form>
@@ -980,30 +1069,38 @@ export function EmployeeManagementView({ currentRole }: EmployeeManagementProps)
         </div>
       )}
 
-      {/* MARK ATTENDANCE MOCK MODAL */}
+      {/* REAL CLOCK-IN ATTENDANCE MODAL */}
       {markingAttendance && (
-        <div className="fixed inset-0 z-50 bg-slate-950/90 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">
-          <div className="bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 w-full max-w-md shadow-2xl p-6 sm:p-8 text-center space-y-6 my-auto max-h-[90vh] overflow-y-auto">
-            <div className="w-32 h-32 rounded-full border-4 border-blue-500/30 overflow-hidden mx-auto relative group">
-              <img src="https://images.unsplash.com/photo-1633332755192-727a05c4013d?w=200&h=200&fit=crop" alt="Face Scanner" className="w-full h-full object-cover" />
-              <div className="absolute inset-0 bg-blue-500/20 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-                <div className="w-full h-1 bg-blue-500 shadow-[0_0_15px_rgba(59,130,246,0.8)] animate-pulse" />
-              </div>
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="fc-card w-full max-w-sm p-6 text-center space-y-5 shadow-2xl">
+            <div className="w-14 h-14 rounded-2xl bg-blue-500/15 text-blue-600 dark:text-blue-400 flex items-center justify-center mx-auto">
+              <Clock className="w-7 h-7" />
             </div>
-            
-            <div>
-              <h3 className="text-xl font-black text-slate-900 dark:text-slate-100">Scan Face to Clock In</h3>
-              <p className="text-sm text-slate-500 mt-2 flex items-center justify-center gap-1.5">
-                <MapPin className="w-4 h-4 text-emerald-500" /> Location Verified: FixoCar Workshop
+
+            <div className="space-y-1">
+              <h3 className="text-lg font-bold text-slate-900 dark:text-slate-100">Confirm Clock-In</h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Recording attendance for <strong className="text-slate-900 dark:text-white">{authUser?.name || 'current staff'}</strong> at {new Date().toLocaleTimeString()}.
+              </p>
+              <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1 pt-1">
+                <MapPin className="w-3.5 h-3.5 text-emerald-500" /> Optional GPS location captured on tap
               </p>
             </div>
 
-            <div className="flex gap-3">
-              <button onClick={() => setMarkingAttendance(false)} className="grow py-3 rounded-xl text-slate-500 font-bold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setMarkingAttendance(false)}
+                className="grow py-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 font-bold text-xs cursor-pointer"
+              >
                 Cancel
               </button>
-              <button onClick={handleMarkAttendance} className="grow py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-extrabold shadow-md shadow-blue-500/30 transition-colors">
-                Confirm Clock-In
+              <button
+                type="button"
+                onClick={handleMarkAttendance}
+                className="grow py-2.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs cursor-pointer"
+              >
+                Clock In Now
               </button>
             </div>
           </div>
