@@ -35,7 +35,6 @@ import { HeaderNav } from './components/HeaderNav';
 import { ToastContainer } from './components/ToastContainer';
 import { UnifiedLoginModal } from './components/UnifiedLoginModal';
 import { SupabaseSettingsModal } from './components/SupabaseSettingsModal';
-import { CommonHomePage } from './components/CommonHomePage';
 import { MobileBottomNav } from './components/MobileBottomNav';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PullToRefresh } from './components/PullToRefresh';
@@ -66,7 +65,6 @@ const InvoiceManagementView = lazy(() => import('./components/InvoiceManagementV
 const AccountingAndExpensesView = lazy(() => import('./components/AccountingAndExpensesView').then(m => ({ default: m.AccountingAndExpensesView })));
 const CarModelsManagementView = lazy(() => import('./components/CarModelsManagementView').then(m => ({ default: m.CarModelsManagementView })));
 const RestrictedVehicleJobCardModal = lazy(() => import('./components/RestrictedVehicleJobCardModal').then(m => ({ default: m.RestrictedVehicleJobCardModal })));
-const CustomerDashboard = lazy(() => import('./components/CustomerDashboard').then(m => ({ default: m.CustomerDashboard })));
 const CustomerCrmView = lazy(() => import('./components/CustomerCrmView').then(m => ({ default: m.CustomerCrmView })));
 const CustomerWebsite = lazy(() => import('./components/CustomerWebsite').then(m => ({ default: m.CustomerWebsite })));
 const CustomerRequestsInboxView = lazy(() => import('./components/CustomerRequestsInboxView').then(m => ({ default: m.CustomerRequestsInboxView })));
@@ -646,24 +644,25 @@ export default function App() {
     );
   }
 
-  // VIEW 2: AUTHENTICATED AS CUSTOMER -> REDESIGNED CUSTOMER DASHBOARD
+  // VIEW 2: AUTHENTICATED AS CUSTOMER -> UNIFIED SUPABASE CUSTOMER WEBSITE & MY GARAGE
   if (authUser.userType === 'CUSTOMER') {
+    const goToWms = () => {
+      if (typeof window !== 'undefined') {
+        window.history.pushState({}, '', '/wms');
+      }
+      setRoutePath('/wms');
+    };
     return (
       <PullToRefresh onRefresh={handleRefreshAllData}>
-        <Suspense fallback={<div className="min-h-screen bg-slate-950 flex items-center justify-center text-slate-400 text-sm">Loading dashboard...</div>}>
-          <div className="min-h-screen bg-slate-950 font-sans">
-            <CustomerDashboard
-              onLogout={handleLogout}
+        <ToastContainer onSelectJobCard={() => {}} />
+        <Suspense fallback={<div className="min-h-screen bg-slate-50 dark:bg-slate-950 flex items-center justify-center text-slate-500 text-sm">Loading My Garage...</div>}>
+          <CustomerWebsite onOpenStaffLogin={handleLogout} onGoToWms={goToWms} />
+          {activeCardForCustomerPortal && (
+            <CustomerApprovalPortalModal
+              card={activeCardForCustomerPortal}
+              onClose={() => setCustomerPortalCardId(null)}
             />
-
-            {/* Render Customer Approval Modal if opened */}
-            {activeCardForCustomerPortal && (
-              <CustomerApprovalPortalModal
-                card={activeCardForCustomerPortal}
-                onClose={() => setCustomerPortalCardId(null)}
-              />
-            )}
-          </div>
+          )}
         </Suspense>
       </PullToRefresh>
     );
@@ -859,7 +858,10 @@ export default function App() {
         )}
 
         {activeTab === 'customer-portal' && (
-          <CustomerDashboard onLogout={handleLogout} />
+          <CustomerWebsite
+            onOpenStaffLogin={() => setActiveTab('dashboard')}
+            onGoToWms={() => setActiveTab('dashboard')}
+          />
         )}
 
         {(activeTab === 'ai-agent' || normalizedTab === 'ai-agent') && (
