@@ -67,6 +67,7 @@ const AccountingAndExpensesView = lazy(() => import('./components/AccountingAndE
 const CarModelsManagementView = lazy(() => import('./components/CarModelsManagementView').then(m => ({ default: m.CarModelsManagementView })));
 const RestrictedVehicleJobCardModal = lazy(() => import('./components/RestrictedVehicleJobCardModal').then(m => ({ default: m.RestrictedVehicleJobCardModal })));
 const CustomerDashboard = lazy(() => import('./components/CustomerDashboard').then(m => ({ default: m.CustomerDashboard })));
+const CustomerCrmView = lazy(() => import('./components/CustomerCrmView').then(m => ({ default: m.CustomerCrmView })));
 const AppVersionModal = lazy(() => import('./components/AppVersionModal').then(m => ({ default: m.AppVersionModal })));
 const AIWorkshopAgentView = lazy(() => import('./components/AIWorkshopAgentView').then(m => ({ default: m.AIWorkshopAgentView })));
 
@@ -815,6 +816,16 @@ export default function App() {
 
         {activeTab === 'car-models' && (
           <CarModelsManagementView />
+        )}
+
+        {activeTab === 'customers' && (
+          <CustomerCrmView
+            onSelectJobCard={(id) => setSelectedJobCardId(id)}
+            onOpenNewJobCardWithPrefill={(prefill) => {
+              setCreateModalPrefill(prefill);
+              setIsCreateModalOpen(true);
+            }}
+          />
         )}
 
         {activeTab === 'customer-portal' && (
