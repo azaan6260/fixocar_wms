@@ -39,7 +39,11 @@ export function RestrictedVehicleJobCardModal({
   const handleConfirmCheckOut = (e: React.FormEvent) => {
     e.preventDefault();
     if (!exitDriverName.trim()) {
-      alert('Please enter driver name for vehicle checkout.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Driver Name Required',
+        message: 'Please enter the driver name for vehicle checkout.',
+      });
       return;
     }
 

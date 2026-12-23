@@ -28,6 +28,7 @@ import {
 import { VehicleCheckIn, CheckInStatus, FuelType, City, Workshop, JobCard } from '../types';
 import { getVehicleCheckIns, createVehicleCheckIn, updateVehicleCheckIn, deleteVehicleCheckIn, updateJobCard, getJobCards, getAllJobCards, getActiveCheckInForRegNo, getActiveJobCardForRegNo, getDefaultWorkshopForCreation, normalizeRegNo, subscribeToStore, getAuthUser, getCities, getWorkshops, dispatchToastNotification, getUnifiedVehicleStatusInfo } from '../lib/storage';
 import { uploadCheckInPhoto } from '../lib/storageService';
+import { CrmLookupMatch, findRepeatInSupabaseCrm, syncCustomerAndVehicleToCrm } from '../lib/crm';
 import { LicensePlateScannerModal } from './LicensePlateScannerModal';
 import { CarModelSelector } from './CarModelSelector';
 import { FuelTypeBadge } from './FuelTypeBadge';
@@ -58,13 +59,6 @@ interface GatePassCheckInViewProps {
   }) => void;
   onSelectJobCard?: (jobCardId: string) => void;
 }
-
-const SAMPLE_DRIVER_CAR_PHOTOS = [
-  { label: 'White Hatchback + Driver', url: 'https://images.unsplash.com/photo-1549399542-7e3f8b79c341?auto=format&fit=crop&w=800&q=80' },
-  { label: 'Grey SUV + Driver', url: 'https://images.unsplash.com/photo-1552519507-da3b142c6e3d?auto=format&fit=crop&w=800&q=80' },
-  { label: 'Silver Sedan + Driver', url: 'https://images.unsplash.com/photo-1503376780353-7e6692767b70?auto=format&fit=crop&w=800&q=80' },
-  { label: 'Brown Luxury + Driver', url: 'https://images.unsplash.com/photo-1502877338535-766e1452684a?auto=format&fit=crop&w=800&q=80' },
-];
 
 export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPrefill, onSelectJobCard }: GatePassCheckInViewProps) {
   const authUser = getAuthUser();
@@ -100,15 +94,35 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
   const [mileage, setMileage] = useState(35000);
   const [isCars24, setIsCars24] = useState(true);
   const [cars24RefNo, setCars24RefNo] = useState('C24-MUM-' + Math.floor(1000 + Math.random() * 9000));
-  const [customerName, setCustomerName] = useState('Cars24 Hub - Andheri');
-  const [customerPhone, setCustomerPhone] = useState('+91 98200 11223');
-  const [driverName, setDriverName] = useState('Ramesh Kumar (Logistics)');
-  const [driverPhone, setDriverPhone] = useState('+91 98200 99887');
-  const [photoUrl, setPhotoUrl] = useState(SAMPLE_DRIVER_CAR_PHOTOS[0].url);
-  const [checkInNotes, setCheckInNotes] = useState('Arrived via driver. Waiting for Cars24 WSM preliminary inspection (PI) & estimate approval.');
+  const [customerName, setCustomerName] = useState('Cars24 Fleet Partner');
+  const [customerPhone, setCustomerPhone] = useState('N/A');
+  const [driverName, setDriverName] = useState('');
+  const [driverPhone, setDriverPhone] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [checkInNotes, setCheckInNotes] = useState('Arrived at gate check-in.');
   const [initialStatus, setInitialStatus] = useState<CheckInStatus>('IDLE_AWAITING_PI');
   const [workOrderNo, setWorkOrderNo] = useState('');
   const [workOrderNotes, setWorkOrderNotes] = useState('');
+  const [crmMatch, setCrmMatch] = useState<CrmLookupMatch | null>(null);
+
+  useEffect(() => {
+    if (!isCheckInModalOpen) return;
+    const cleanReg = normalizeRegNo(regNo);
+    const cleanPhone = customerPhone.replace(/\D/g, '').slice(-10);
+    if (cleanReg.length < 6 && cleanPhone.length < 10) {
+      setCrmMatch(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      const hit = await findRepeatInSupabaseCrm({ regNo: cleanReg, phone: cleanPhone });
+      if (!cancelled) setCrmMatch(hit);
+    }, 350);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [isCheckInModalOpen, regNo, customerPhone]);
 
   // Check-Out Modal State
   const [justCheckedInSuccess, setJustCheckedInSuccess] = useState<VehicleCheckIn | null>(null);
@@ -117,7 +131,7 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
   const [confirmRemoveItem, setConfirmRemoveItem] = useState<VehicleCheckIn | null>(null);
   const [exitDriverName, setExitDriverName] = useState('');
   const [exitDriverPhone, setExitDriverPhone] = useState('');
-  const [exitPhotoUrl, setExitPhotoUrl] = useState(SAMPLE_DRIVER_CAR_PHOTOS[1].url);
+  const [exitPhotoUrl, setExitPhotoUrl] = useState('');
   const [exitNotes, setExitNotes] = useState('Work completed & inspected. Car handed over to delivery driver.');
 
   // Camera & File Upload State
@@ -485,6 +499,22 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
       workOrderNotes: workOrderNotes.trim() || undefined,
     });
 
+    // Non-blocking CRM sync into Supabase customers & vehicles tables
+    void syncCustomerAndVehicleToCrm({
+      regNo: newRecord.registrationNumber,
+      make: newRecord.make,
+      model: newRecord.model,
+      variant: newRecord.variant,
+      fuelType: newRecord.fuelType,
+      color: newRecord.color,
+      odometer: newRecord.mileage,
+      customerName: newRecord.customerName,
+      customerPhone: newRecord.customerPhone,
+      customerEmail: newRecord.customerEmail,
+      isCars24: newRecord.isCars24,
+      workshopId: newRecord.workshopId,
+    });
+
     setSearchTerm('');
     setActiveFilter('IN_WORKSHOP');
     refreshList();
@@ -509,13 +539,14 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
     setCustomerName('Cars24 Fleet Partner');
     setCustomerPhone('N/A');
     setCustomerEmail('');
-    setDriverName(authUser?.name ? `${authUser.name} (Gate)` : 'Ramesh Kumar (Logistics)');
-    setDriverPhone('+91 98200 99887');
-    setPhotoUrl(SAMPLE_DRIVER_CAR_PHOTOS[0].url);
+    setDriverName(authUser?.name ? `${authUser.name} (Gate)` : '');
+    setDriverPhone('');
+    setPhotoUrl('');
     setCheckInNotes('Arrived at gate check-in.');
     setInitialStatus('IDLE_AWAITING_PI');
     setWorkOrderNo('');
     setWorkOrderNotes('');
+    setCrmMatch(null);
 
     // Reset City / Workshop to assigned location
     if (assignedWorkshop) {
@@ -1275,6 +1306,39 @@ export function GatePassCheckInView({ initialFilter, onOpenCreateJobCardWithPref
                           className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] shrink-0 cursor-pointer"
                         >
                           Prefill Vehicle
+                        </button>
+                      </div>
+                    )}
+                    {!historicalVehicleMatch && crmMatch && (
+                      <div className="mt-2.5 p-2.5 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-800 dark:text-emerald-200 text-xs flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          <div className="min-w-0">
+                            <p className="font-bold truncate">CRM Match ({crmMatch.make} {crmMatch.model})</p>
+                            <p className="text-[10px] opacity-80 truncate">
+                              {crmMatch.customerName || 'Customer'} • {crmMatch.previousVisits} previous visit{crmMatch.previousVisits === 1 ? '' : 's'}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (crmMatch.regNo && !regNo.trim()) setRegNo(crmMatch.regNo);
+                            if (crmMatch.make) setMake(crmMatch.make);
+                            if (crmMatch.model) setModel(crmMatch.model);
+                            if (crmMatch.variant) setVariant(crmMatch.variant);
+                            if (crmMatch.fuelType) setFuelType(crmMatch.fuelType);
+                            if (crmMatch.color) setColor(crmMatch.color);
+                            if (crmMatch.lastOdometer) setMileage(crmMatch.lastOdometer);
+                            if (typeof crmMatch.isCars24 === 'boolean') setIsCars24(crmMatch.isCars24);
+                            if (crmMatch.customerName) setCustomerName(crmMatch.customerName);
+                            if (crmMatch.customerPhone) setCustomerPhone(crmMatch.customerPhone);
+                            if (crmMatch.customerEmail) setCustomerEmail(crmMatch.customerEmail);
+                            setCrmMatch(null);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[10px] shrink-0 cursor-pointer"
+                        >
+                          Auto-Fill
                         </button>
                       </div>
                     )}

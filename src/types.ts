@@ -813,6 +813,14 @@ export interface JobCard {
   discount: number;
   taxRate: number; // percentage e.g. 18
   advancePaid: number;
+  bayName?: string;
+  nextServiceDueDate?: string;
+  insuranceCompany?: string;
+  policyNumber?: string;
+  claimNumber?: string;
+  surveyorName?: string;
+  surveyorStatus?: 'NOT_ASSIGNED' | 'SURVEY_PENDING' | 'APPROVED' | 'REJECTED';
+  deductibleAmount?: number;
   notes?: string;
   comments?: JobCardComment[];
 

@@ -25,7 +25,8 @@ import {
   getServiceBookings, 
   createCustomerBooking,
   updateCityServicePrice,
-  subscribeToStore
+  subscribeToStore,
+  dispatchToastNotification
 } from '../lib/storage';
 import { 
   Car, 
@@ -253,7 +254,11 @@ export function CustomerPortal({ currentRole, onOpenApprovalModal }: CustomerPor
   const handleSaveVehicle = (e: React.FormEvent) => {
     e.preventDefault();
     if (!vehReg.trim() || !vehMake.trim() || !vehModel.trim()) {
-      alert('Please enter Registration Number, Make, and Model.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Missing Vehicle Details',
+        message: 'Please enter Registration Number, Make, and Model.',
+      });
       return;
     }
 
@@ -310,7 +315,11 @@ export function CustomerPortal({ currentRole, onOpenApprovalModal }: CustomerPor
     e.preventDefault();
     if (!bookingService) return;
     if (!bookingVehicleReg.trim()) {
-      alert('Please select or enter a vehicle registration number.');
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'Vehicle Required',
+        message: 'Please select or enter a vehicle registration number.',
+      });
       return;
     }
 

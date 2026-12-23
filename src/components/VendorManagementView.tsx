@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Vendor, PurchaseOrder } from '../types';
-import { getVendors, createVendor, getPurchaseOrders, createPurchaseOrder, saveVendors, subscribeToStore } from '../lib/storage';
+import { getVendors, createVendor, getPurchaseOrders, createPurchaseOrder, saveVendors, subscribeToStore, dispatchToastNotification } from '../lib/storage';
 import { RecordPaymentModal } from './RecordPaymentModal';
 import { AccountBillingLedgerModal } from './AccountBillingLedgerModal';
 import { 
@@ -113,7 +113,11 @@ export function VendorManagementView() {
       list[idx].outstandingBalance = 0;
       saveVendors(list);
       refreshData();
-      alert(`Outstanding balance cleared for ${list[idx].name}`);
+      dispatchToastNotification({
+        type: 'SUCCESS',
+        title: 'Balance Cleared',
+        message: `Outstanding balance cleared for ${list[idx].name}.`,
+      });
     }
   };
 
