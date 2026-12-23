@@ -2,6 +2,7 @@ import React, { useRef, useState, useEffect } from 'react';
 import { JobCard, UserRole, VehicleCheckIn } from '../types';
 import { LicensePlateScannerModal } from './LicensePlateScannerModal';
 import { ManagerRequisitionApprovalView } from './ManagerRequisitionApprovalView';
+import { OperationsActionTracker } from './OperationsActionTracker';
 import { WORKFLOW_STAGES } from '../lib/workflow';
 import { 
   Car, 
@@ -431,6 +432,18 @@ export function DashboardOverview({
           })}
         </div>
       </div>
+
+      {/* Payments, Approvals & Insurance Claims Tracker (Managers, Advisors, Admins) */}
+      {(currentRole === 'SUPER_ADMIN' ||
+        currentRole === 'ADMIN' ||
+        currentRole === 'FLOOR_MANAGER' ||
+        currentRole === 'SERVICE_ADVISOR') && (
+        <OperationsActionTracker
+          jobCards={jobCards}
+          onSelectJobCard={onSelectJobCard}
+          onNavigateTab={onNavigateTab}
+        />
+      )}
 
       {/* Daily Huddle Action Card */}
       <div
