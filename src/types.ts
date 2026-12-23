@@ -961,6 +961,7 @@ export function normalizeTabId(tabId: string): string {
   if (lower === 'role-workspace' || lower === 'role_workspace') return 'role-workspace';
   if (lower === 'car-models' || lower === 'car_models') return 'car-models';
   if (lower === 'customer-portal' || lower === 'customer_portal') return 'customer-portal';
+  if (lower === 'customers' || lower === 'crm' || lower === 'vehicles') return 'customers';
   if (lower === 'ai-agent' || lower === 'ai_agent' || lower === 'ai' || lower === 'chatbot') return 'ai-agent';
   return lower;
 }
@@ -984,6 +985,7 @@ export function isTabAllowedForRole(role: UserRole, tabId: string): boolean {
       'gate-pass',
       'daily-huddle',
       'car-models',
+      'customers',
       'job-cards',
       'job-cards-history',
       'status-pipeline',
