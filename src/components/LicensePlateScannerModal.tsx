@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { isNativeMobile, getApiUrl } from '../lib/mobileBridge';
 import { dispatchToastNotification } from '../lib/storage';
+import { invokeWorkshopAI } from '../lib/aiClient';
 
 interface LicensePlateScannerModalProps {
   isOpen: boolean;
@@ -173,17 +174,10 @@ export function LicensePlateScannerModal({
     setScanResult(null);
     setScanMeta(null);
 
-    const apiPath = getApiUrl('/api/scan-plate');
     try {
-      const response = await fetch(apiPath, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64 }),
-      });
+      const data = await invokeWorkshopAI('scan-plate', { imageBase64 });
 
-      const data = await response.json().catch(() => null);
-
-      if (response.ok && data && data.success && data.plateNumber && data.plateNumber !== 'UNKNOWN') {
+      if (data && data.success && data.plateNumber && data.plateNumber !== 'UNKNOWN') {
         const cleanedPlate = data.plateNumber.toUpperCase().replace(/[^A-Z0-9]/g, '');
         setScanResult(cleanedPlate);
         setManualPlate(cleanedPlate);
@@ -199,12 +193,7 @@ export function LicensePlateScannerModal({
       }
     } catch (err: any) {
       console.error('OCR Request Error:', err);
-      let errMsg = 'A network error occurred while scanning. Please check your internet connection or type the plate number manually.';
-      if (isNativeMobile()) {
-        errMsg = `Could not connect to the API Server. If you are running the APK, make sure your Central API Server URL is correctly configured and accessible. Current target: ${apiPath}`;
-        setShowServerConfig(true);
-      }
-      setErrorMessage(errMsg);
+      setErrorMessage(err?.message || 'A network error occurred while scanning. Please check your internet connection or type the plate number manually.');
     } finally {
       setIsScanning(false);
     }

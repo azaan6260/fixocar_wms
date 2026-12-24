@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { JobCard, StandardServicePackage, TaskCategory, SpecializedTeam, Employee, Vendor, City, Workshop, FuelType } from '../types';
 import { STANDARD_PACKAGES } from '../lib/mockData';
-import { getApiUrl } from '../lib/mobileBridge';
+import { invokeWorkshopAI } from '../lib/aiClient';
 import { createJobCard, getActiveJobCardForRegNo, getDefaultWorkshopForCreation, normalizeRegNo, getCities, getWorkshops, getVehicleCheckIns, createVehicleCheckIn, updateVehicleCheckIn, updateJobCard, getAuthUser, dispatchToastNotification } from '../lib/storage';
 import { CrmLookupMatch, findRepeatInLocalHistory, findRepeatInSupabaseCrm, syncCustomerAndVehicleToCrm } from '../lib/crm';
 import { JobAllotmentPipeline, AllocatedTaskItem } from './JobAllotmentPipeline';
@@ -413,16 +413,10 @@ export function CreateJobCardModal({
     setAiError(null);
 
     try {
-      const res = await fetch(getApiUrl('/api/ai-diagnosis'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          vehicleInfo: { make, model, year, mileage },
-          reportedSymptoms: symptomsInput
-        })
+      const data = await invokeWorkshopAI('ai-diagnosis', {
+        vehicleInfo: { make, model, year, mileage },
+        reportedSymptoms: symptomsInput,
       });
-
-      const data = await res.json();
       if (data.success && data.diagnosis?.suggestedTasks) {
         const generatedTasks = data.diagnosis.suggestedTasks.map((st: any) => {
           return {
@@ -441,10 +435,10 @@ export function CreateJobCardModal({
         setTasks(prev => [...prev, ...generatedTasks]);
         setSymptomsInput('');
       } else {
-        setAiError(data.error || 'Could not parse AI diagnosis. Added default task.');
+        setAiError(data.error || 'Could not parse AI diagnosis.');
       }
     } catch (err: any) {
-      setAiError('API Request failed. Make sure server is running.');
+      setAiError(err?.message || 'AI diagnosis request failed.');
     } finally {
       setIsAiDiagnosing(false);
     }

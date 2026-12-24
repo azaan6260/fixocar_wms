@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { invokeWorkshopAI } from '../lib/aiClient';
 import {
   Bot,
   Camera,
@@ -231,16 +232,11 @@ export function AIWorkshopAgentView({
       setMessages((prev) => [...prev, userMsg]);
       scrollToBottom();
 
-      const response = await fetch('/api/ai-agent/analyze-vehicle-image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          imageBase64: base64,
-          carModels: getCarModels(),
-          learnedRules: getLearnedWorkshopRules(),
-        }),
+      const data = await invokeWorkshopAI('analyze-vehicle-image', {
+        imageBase64: base64,
+        carModels: getCarModels(),
+        learnedRules: getLearnedWorkshopRules(),
       });
-      const data = await response.json();
 
       if (data.success && data.analysis) {
         const analysis: AIVehiclePhotoAnalysis = data.analysis;
@@ -305,19 +301,14 @@ export function AIWorkshopAgentView({
       setMessages((prev) => [...prev, userMsg]);
       scrollToBottom();
 
-      const response = await fetch('/api/ai-agent/parse-job-card-pdf', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          fileBase64,
-          fileName,
-          extractedText,
-          userRole: currentRole,
-          standardJobs: getStandardJobs(),
-          learnedRules: getLearnedWorkshopRules(),
-        }),
+      const data = await invokeWorkshopAI('parse-job-card-pdf', {
+        fileBase64,
+        fileName,
+        extractedText,
+        userRole: currentRole,
+        standardJobs: getStandardJobs(),
+        learnedRules: getLearnedWorkshopRules(),
       });
-      const data = await response.json();
 
       if (data.success && data.parsedJobCard) {
         const parsed: AIParsedJobCardPayload = data.parsedJobCard;
@@ -514,20 +505,15 @@ Additional Instruction: Ask technician to upload 15-sec video of Front Lower Arm
     setIsProcessing(true);
     try {
       const snapshot = buildLiveWorkshopSnapshotForAI(currentRole);
-      const response = await fetch('/api/ai-agent/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: raw,
-          userRole: currentRole,
-          userName: access.userName,
-          employeeId: access.employeeId,
-          accessPolicy: access,
-          workshopSnapshot: snapshot,
-          learnedRules: getLearnedWorkshopRules(),
-        }),
+      const data = await invokeWorkshopAI('ai-chat', {
+        message: raw,
+        userRole: currentRole,
+        userName: access.userName,
+        employeeId: access.employeeId,
+        accessPolicy: access,
+        workshopSnapshot: snapshot,
+        learnedRules: getLearnedWorkshopRules(),
       });
-      const data = await response.json();
 
       let savedRule: WorkshopLearnedRule | undefined;
       if (
