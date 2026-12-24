@@ -906,6 +906,10 @@ export async function syncFromSupabase(): Promise<SyncResult> {
         id: c.id,
         name: c.name || c.city_name || c.cityName || c.title || 'City',
         state: c.state || c.state_name || c.province || '',
+        latitude: typeof c.latitude === 'number' ? c.latitude : undefined,
+        longitude: typeof c.longitude === 'number' ? c.longitude : undefined,
+        serviceRadiusKm: c.service_radius_km != null ? Number(c.service_radius_km) : 50,
+        isActive: c.is_active ?? true,
         createdAt: c.created_at || c.createdAt || new Date().toISOString().split('T')[0]
       }));
 
@@ -919,12 +923,17 @@ export async function syncFromSupabase(): Promise<SyncResult> {
       saveCities(mergedCities, true);
       citiesSynced = mergedCities.length;
 
-      if (mergedCities.length > 0) {
+      const missingFromDb = mergedCities.filter(m => !supaCities.some(s => s.id === m.id));
+      if (missingFromDb.length > 0) {
         client.from('cities').upsert(
-          mergedCities.map(c => ({
+          missingFromDb.map(c => ({
             id: c.id,
             name: c.name,
-            state: c.state || ''
+            state: c.state || '',
+            latitude: c.latitude ?? null,
+            longitude: c.longitude ?? null,
+            service_radius_km: c.serviceRadiusKm ?? 50,
+            is_active: c.isActive ?? true,
           }))
         ).then(() => {}, () => {});
       }
@@ -1398,7 +1407,12 @@ export async function syncFromSupabase(): Promise<SyncResult> {
         retailContractorPayout: j.retail_contractor_payout || 0,
         cars24PainterPayout: j.cars24_painter_payout || 0,
         cars24DenterPayout: j.cars24_denter_payout || 0,
-        cars24ContractorPayout: j.cars24_contractor_payout || 0
+        cars24ContractorPayout: j.cars24_contractor_payout || 0,
+        isActive: j.is_active ?? true,
+        gstRate: j.gst_rate != null ? Number(j.gst_rate) : 18,
+        showOnWebsite: j.show_on_website ?? true,
+        isFeatured: j.is_featured ?? false,
+        includedFeatures: Array.isArray(j.included_features) ? j.included_features : [],
       }));
 
       saveStandardJobs(supaStdJobs, true);
@@ -1675,7 +1689,12 @@ export async function pushLocalDataToSupabase(): Promise<{
     const { error } = await client.from('cities').upsert({
       id: c.id,
       name: c.name,
-      state: c.state,
+      state: c.state || '',
+      latitude: c.latitude ?? null,
+      longitude: c.longitude ?? null,
+      service_radius_km: c.serviceRadiusKm ?? 50,
+      is_active: c.isActive ?? true,
+      updated_at: new Date().toISOString(),
     });
     if (error) errors.push(`Cities table error (${c.name}): ${error.message}`);
     else cPushed++;
@@ -1996,6 +2015,11 @@ export async function pushLocalDataToSupabase(): Promise<{
         estimated_hours: j.estimatedHours || 1.0,
         description: j.description || '',
         requires_customer_approval: j.requiresCustomerApproval || false,
+        gst_rate: j.gstRate ?? 18,
+        is_active: j.isActive ?? true,
+        show_on_website: j.showOnWebsite ?? true,
+        is_featured: j.isFeatured ?? false,
+        included_features: Array.isArray(j.includedFeatures) ? j.includedFeatures : [],
       });
       if (error) errors.push(`Standard Jobs table error (${j.title}): ${error.message}`);
       else sjPushed++;

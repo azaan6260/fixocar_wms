@@ -10,6 +10,7 @@ import {
   Edit2,
   FileText,
   History,
+  LocateFixed,
   LogOut,
   MapPin,
   MessageSquare,
@@ -19,6 +20,7 @@ import {
   QrCode,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   User,
   Wallet,
@@ -29,6 +31,12 @@ import { FuelType, JobCard } from '../types';
 import { WORKFLOW_STAGES, getWorkflowStageIndex } from '../lib/workflow';
 import { calculateCardInvoiceMetrics } from '../lib/invoiceMetrics';
 import { getSupabaseClient } from '../lib/supabaseClient';
+import {
+  findNearestMatchingCity,
+  getBrowserCoordinates,
+  resolveServicePrice,
+  VEHICLE_CATEGORIES,
+} from '../lib/cityGeo';
 import {
   buildUpiPaymentUri,
   CustomerPaymentRow,
@@ -68,6 +76,7 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
     cities: [],
     workshops: [],
     carModels: [],
+    cityPrices: [],
   });
   const [sessionUserId, setSessionUserId] = useState<string | null>(null);
   const [sessionEmail, setSessionEmail] = useState<string>('');
@@ -82,13 +91,25 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
   const [isAuthOpen, setIsAuthOpen] = useState(false);
   const [isLoadingGarage, setIsLoadingGarage] = useState(false);
 
-  // Public Estimator state
-  const [estCityId, setEstCityId] = useState('');
+  // Public Estimator state (Step 1: City + GPS -> Step 2: Vehicle -> Step 3: City/Vehicle Prices)
+  const [estCityId, setEstCityId] = useState(() => {
+    try {
+      return localStorage.getItem('fixocar_selected_city_id') || '';
+    } catch {
+      return '';
+    }
+  });
   const [estWorkshopId, setEstWorkshopId] = useState('');
   const [estMake, setEstMake] = useState('');
   const [estModel, setEstModel] = useState('');
+  const [estVehicleCategory, setEstVehicleCategory] = useState('');
   const [estCategoryFilter, setEstCategoryFilter] = useState('ALL');
   const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
+  const [isDetectingGps, setIsDetectingGps] = useState(false);
+  const [gpsFeedback, setGpsFeedback] = useState<{
+    kind: 'MATCHED' | 'OUTSIDE' | 'ERROR';
+    message: string;
+  } | null>(null);
 
   // Booking Modal state
   const [isBookingModalOpen, setIsBookingModalOpen] = useState(false);
@@ -134,8 +155,14 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
   const loadCatalog = useCallback(async () => {
     const data = await fetchPublicCatalog();
     setCatalog(data);
-    if (data.cities.length > 0) setEstCityId((prev) => prev || data.cities[0].id);
-    if (data.workshops.length > 0) setEstWorkshopId((prev) => prev || data.workshops[0].id);
+    setEstCityId((prev) => {
+      if (prev && data.cities.some((c) => c.id === prev)) {
+        const firstWs = data.workshops.find((w) => w.cityId === prev);
+        setEstWorkshopId((wPrev) => wPrev || firstWs?.id || '');
+        return prev;
+      }
+      return '';
+    });
   }, []);
 
   const loadCustomerGarage = useCallback(async () => {
@@ -214,6 +241,90 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
     });
   }, [sessionUserId, loadCustomerGarage]);
 
+  const handleSelectCity = useCallback(
+    (cityId: string) => {
+      setEstCityId(cityId);
+      const firstWs = catalog.workshops.find((w) => w.cityId === cityId);
+      setEstWorkshopId(firstWs?.id || '');
+      try {
+        if (cityId) localStorage.setItem('fixocar_selected_city_id', cityId);
+        else localStorage.removeItem('fixocar_selected_city_id');
+      } catch {
+        // ignore storage restrictions
+      }
+    },
+    [catalog.workshops]
+  );
+
+  const handleDetectCityByGps = async () => {
+    setIsDetectingGps(true);
+    setGpsFeedback(null);
+    const coords = await getBrowserCoordinates();
+    setIsDetectingGps(false);
+    if (!('lat' in coords)) {
+      setGpsFeedback({ kind: 'ERROR', message: coords.message });
+      return;
+    }
+    const match = findNearestMatchingCity(coords.lat, coords.lng, catalog.cities);
+    if (match.matchedCity) {
+      handleSelectCity(match.matchedCity.id);
+      setGpsFeedback({
+        kind: 'MATCHED',
+        message: `Detected ${match.matchedCity.name}${
+          match.matchedDistanceKm !== null ? ` (${match.matchedDistanceKm} km away)` : ''
+        } — showing live ${match.matchedCity.name} prices.`,
+      });
+      dispatchToastNotification({
+        type: 'SUCCESS',
+        title: `Location Matched: ${match.matchedCity.name}`,
+        message: `Showing GST-inclusive service prices for ${match.matchedCity.name}.`,
+      });
+    } else if (match.nearestCity) {
+      setGpsFeedback({
+        kind: 'OUTSIDE',
+        message: `FixoCar isn't live in your exact area yet. Nearest hub: ${match.nearestCity.name} (${match.nearestDistanceKm} km away). Pick a city below or send us an enquiry.`,
+      });
+    } else {
+      setGpsFeedback({
+        kind: 'OUTSIDE',
+        message: 'Location detected, but city coordinates are not configured yet. Please select your city manually.',
+      });
+    }
+  };
+
+  const handleSelectSavedVehicle = (v: CustomerVehicleRow) => {
+    setEstMake(v.make);
+    setEstModel(v.model);
+    setBkReg(v.registrationNumber);
+    const matchedModel = catalog.carModels.find(
+      (m) =>
+        m.make.toLowerCase() === v.make.toLowerCase() &&
+        m.model.toLowerCase() === v.model.toLowerCase()
+    );
+    if (matchedModel?.category) {
+      setEstVehicleCategory(matchedModel.category);
+    }
+  };
+
+  const selectedCity = useMemo(
+    () => catalog.cities.find((c) => c.id === estCityId) || null,
+    [catalog.cities, estCityId]
+  );
+
+  const selectedCarModelObj = useMemo(
+    () =>
+      catalog.carModels.find(
+        (m) =>
+          (!estMake || m.make === estMake) &&
+          Boolean(estModel) &&
+          m.model === estModel
+      ) || null,
+    [catalog.carModels, estMake, estModel]
+  );
+
+  const activeVehicleCategory = selectedCarModelObj?.category || estVehicleCategory || '';
+  const hasSelectedCityAndVehicle = Boolean(estCityId) && Boolean(activeVehicleCategory || (estMake && estModel));
+
   const serviceCategories = useMemo(() => {
     const set = new Set<string>();
     catalog.services.forEach((s) => set.add(s.category));
@@ -234,13 +345,32 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
     return catalog.workshops.filter((w) => !estCityId || w.cityId === estCityId);
   }, [catalog.workshops, estCityId]);
 
+  const resolvedServices = useMemo(() => {
+    return catalog.services
+      .map((s) => {
+        const resolved = resolveServicePrice(
+          s,
+          catalog.cityPrices,
+          estCityId || null,
+          activeVehicleCategory || null
+        );
+        return {
+          ...s,
+          effectivePrice: resolved.price,
+          priceSource: resolved.source,
+          isAvailableInCity: resolved.isAvailable,
+        };
+      })
+      .filter((s) => s.isAvailableInCity);
+  }, [catalog.services, catalog.cityPrices, estCityId, activeVehicleCategory]);
+
   const selectedServices = useMemo(
-    () => catalog.services.filter((s) => selectedServiceIds.includes(s.id)),
-    [catalog.services, selectedServiceIds]
+    () => resolvedServices.filter((s) => selectedServiceIds.includes(s.id)),
+    [resolvedServices, selectedServiceIds]
   );
 
   const estimateTotal = useMemo(
-    () => selectedServices.reduce((sum, s) => sum + s.retailPrice, 0),
+    () => selectedServices.reduce((sum, s) => sum + s.effectivePrice, 0),
     [selectedServices]
   );
 
@@ -250,10 +380,10 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
   );
 
   const visibleCatalogServices = useMemo(() => {
-    return catalog.services
-      .filter((s) => estCategoryFilter === 'ALL' || s.category === estCategoryFilter)
-      .slice(0, 24);
-  }, [catalog.services, estCategoryFilter]);
+    return resolvedServices.filter(
+      (s) => estCategoryFilter === 'ALL' || s.category === estCategoryFilter
+    );
+  }, [resolvedServices, estCategoryFilter]);
 
   const activeJobCards = useMemo(
     () => jobCards.filter((c) => !['DELIVERED', 'CLOSED'].includes(c.status)),
@@ -314,11 +444,11 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
       workshopName: ws?.name,
       registrationNumber: bkReg,
       make: estMake || 'Vehicle',
-      model: estModel || 'Model',
+      model: estModel || activeVehicleCategory || 'Model',
       selectedServices: selectedServices.map((s) => ({
         id: s.id,
         title: s.title,
-        price: s.retailPrice,
+        price: s.effectivePrice,
       })),
       estimatedTotal: estimateTotal,
       preferredDate: bkDate || undefined,
@@ -528,6 +658,21 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
           </button>
 
           <nav className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setViewMode('HOME');
+                setTimeout(() => {
+                  document.getElementById('estimate-section')?.scrollIntoView({ behavior: 'smooth' });
+                }, 50);
+              }}
+              className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-500/15 text-[11px] font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+              title="Change city or detect with GPS"
+            >
+              <MapPin className="w-3.5 h-3.5 text-amber-500" />
+              <span>{selectedCity?.name || 'Select City'}</span>
+            </button>
+
             {sessionUserId && (
               <button
                 type="button"
@@ -636,157 +781,359 @@ export function CustomerWebsite({ onOpenStaffLogin, onGoToWms }: CustomerWebsite
             </section>
 
             {/* Instant GST-Inclusive Estimate Calculator */}
-            <section id="estimate-section" className="fc-card p-5 sm:p-6 space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <section id="estimate-section" className="fc-card p-5 sm:p-6 space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-xl font-black text-slate-900 dark:text-white">
-                    Instant Estimate &amp; Service Booking
+                    City &amp; Car Service Prices
                   </h2>
                   <p className="text-xs text-slate-500">
-                    All prices are inclusive of GST. Select services below to see your estimated bill.
+                    Choose your city and vehicle first to see exact GST-inclusive prices for your car.
                   </p>
                 </div>
-                <div className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-right">
-                  <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block uppercase">
-                    Estimated Total (incl. GST)
-                  </span>
-                  <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">
-                    ₹{Math.round(estimateTotal).toLocaleString('en-IN')}
-                  </span>
-                  {selectedServices.length > 0 && (
+                {selectedServices.length > 0 && (
+                  <div className="px-4 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-right">
+                    <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-300 block uppercase">
+                      Estimated Total (incl. GST)
+                    </span>
+                    <span className="text-lg font-black font-mono text-emerald-700 dark:text-emerald-300">
+                      ₹{Math.round(estimateTotal).toLocaleString('en-IN')}
+                    </span>
                     <span className="text-[10px] text-slate-500 block">
                       {selectedServices.length} service{selectedServices.length === 1 ? '' : 's'} · ~{estimateHours.toFixed(1)} hrs
                     </span>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">City</label>
-                  <select
-                    value={estCityId}
-                    onChange={(e) => {
-                      setEstCityId(e.target.value);
-                      const firstWs = catalog.workshops.find((w) => w.cityId === e.target.value);
-                      setEstWorkshopId(firstWs?.id || '');
-                    }}
-                    className="fc-input text-xs"
-                  >
-                    <option value="">All Cities</option>
-                    {catalog.cities.map((c) => (
-                      <option key={c.id} value={c.id}>{c.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Workshop Hub</label>
-                  <select
-                    value={estWorkshopId}
-                    onChange={(e) => setEstWorkshopId(e.target.value)}
-                    className="fc-input text-xs"
-                  >
-                    <option value="">Nearest Hub</option>
-                    {filteredWorkshops.map((w) => (
-                      <option key={w.id} value={w.id}>{w.name}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Car Make</label>
-                  <select
-                    value={estMake}
-                    onChange={(e) => {
-                      setEstMake(e.target.value);
-                      setEstModel('');
-                    }}
-                    className="fc-input text-xs"
-                  >
-                    <option value="">Select Make</option>
-                    {uniqueMakes.map((make) => (
-                      <option key={make} value={make}>{make}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Car Model</label>
-                  <select
-                    value={estModel}
-                    onChange={(e) => setEstModel(e.target.value)}
-                    className="fc-input text-xs"
-                  >
-                    <option value="">Select Model</option>
-                    {filteredModels.map((m) => (
-                      <option key={m.id} value={m.model}>{m.model}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                {serviceCategories.map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setEstCategoryFilter(cat)}
-                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
-                      estCategoryFilter === cat
-                        ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950'
-                        : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                    }`}
-                  >
-                    {cat.replace('_', ' ')}
-                  </button>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                {visibleCatalogServices.map((svc) => {
-                  const selected = selectedServiceIds.includes(svc.id);
-                  return (
+              {/* STEP 1 & STEP 2 */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {/* STEP 1: City & GPS */}
+                <div className={`p-4 rounded-2xl border space-y-3 ${
+                  estCityId
+                    ? 'border-emerald-500/40 bg-emerald-500/5'
+                    : 'border-amber-500/40 bg-amber-500/5'
+                }`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center ${
+                        estCityId ? 'bg-emerald-500 text-white' : 'bg-amber-500 text-slate-950'
+                      }`}>
+                        {estCityId ? <Check className="w-3.5 h-3.5" /> : '1'}
+                      </span>
+                      <span className="text-xs font-black text-slate-900 dark:text-white">
+                        Select Your City
+                      </span>
+                    </div>
                     <button
-                      key={svc.id}
                       type="button"
-                      onClick={() => toggleService(svc.id)}
-                      className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-start justify-between gap-2 ${
-                        selected
-                          ? 'border-amber-500 bg-amber-500/10'
-                          : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                      onClick={() => void handleDetectCityByGps()}
+                      disabled={isDetectingGps}
+                      className="px-3 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                    >
+                      <LocateFixed className={`w-3.5 h-3.5 ${isDetectingGps ? 'animate-pulse' : ''}`} />
+                      <span>{isDetectingGps ? 'Detecting...' : 'Use My GPS'}</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div>
+                      <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">City *</label>
+                      <select
+                        value={estCityId}
+                        onChange={(e) => {
+                          setGpsFeedback(null);
+                          handleSelectCity(e.target.value);
+                        }}
+                        className="fc-input text-xs font-bold"
+                      >
+                        <option value="">-- Choose your city --</option>
+                        {catalog.cities.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}{c.state ? `, ${c.state}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Workshop Hub</label>
+                      <select
+                        value={estWorkshopId}
+                        onChange={(e) => setEstWorkshopId(e.target.value)}
+                        disabled={!estCityId}
+                        className="fc-input text-xs disabled:opacity-50"
+                      >
+                        <option value="">{estCityId ? 'Nearest Hub in City' : 'Select city first'}</option>
+                        {filteredWorkshops.map((w) => (
+                          <option key={w.id} value={w.id}>{w.name}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {gpsFeedback && (
+                    <div
+                      className={`p-2.5 rounded-xl text-[11px] font-medium flex items-start gap-2 ${
+                        gpsFeedback.kind === 'MATCHED'
+                          ? 'bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 border border-emerald-500/30'
+                          : gpsFeedback.kind === 'OUTSIDE'
+                          ? 'bg-amber-500/15 text-amber-900 dark:text-amber-200 border border-amber-500/30'
+                          : 'bg-rose-500/15 text-rose-800 dark:text-rose-200 border border-rose-500/30'
                       }`}
                     >
-                      <div className="min-w-0">
-                        <p className="font-bold text-xs text-slate-900 dark:text-white truncate">{svc.title}</p>
-                        <p className="text-[10px] text-slate-500 mt-0.5">
-                          {svc.category.replace('_', ' ')} · ~{svc.estimatedHours}h
-                        </p>
-                      </div>
-                      <div className="text-right shrink-0">
-                        <span className="font-mono font-black text-xs text-slate-900 dark:text-white block">
-                          ₹{Math.round(svc.retailPrice).toLocaleString('en-IN')}
-                        </span>
-                        <span className="text-[9px] text-slate-500">
-                          {selected ? 'Selected' : 'incl. GST'}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
+                      <MapPin className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{gpsFeedback.message}</span>
+                    </div>
+                  )}
+                </div>
+
+                {/* STEP 2: Vehicle */}
+                <div className={`p-4 rounded-2xl border space-y-3 ${
+                  activeVehicleCategory || (estMake && estModel)
+                    ? 'border-emerald-500/40 bg-emerald-500/5'
+                    : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40'
+                }`}>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center ${
+                        activeVehicleCategory || (estMake && estModel)
+                          ? 'bg-emerald-500 text-white'
+                          : 'bg-slate-900 dark:bg-slate-700 text-white'
+                      }`}>
+                        {activeVehicleCategory || (estMake && estModel) ? <Check className="w-3.5 h-3.5" /> : '2'}
+                      </span>
+                      <span className="text-xs font-black text-slate-900 dark:text-white">
+                        Select Your Vehicle
+                      </span>
+                    </div>
+                    {activeVehicleCategory && (
+                      <span className="px-2 py-0.5 rounded-full bg-purple-500/15 text-purple-700 dark:text-purple-300 text-[10px] font-black">
+                        {activeVehicleCategory}
+                      </span>
+                    )}
+                  </div>
+
+                  {vehicles.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[10px] font-bold text-slate-500">My Garage:</span>
+                      {vehicles.slice(0, 4).map((v) => {
+                        const isPicked = estMake === v.make && estModel === v.model;
+                        return (
+                          <button
+                            key={v.id}
+                            type="button"
+                            onClick={() => handleSelectSavedVehicle(v)}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer border ${
+                              isPicked
+                                ? 'bg-amber-500 text-slate-950 border-amber-500'
+                                : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                            }`}
+                          >
+                            <Car className="w-3 h-3" />
+                            {v.model} ({v.registrationNumber})
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div>
+                      <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Make</label>
+                      <select
+                        value={estMake}
+                        onChange={(e) => {
+                          setEstMake(e.target.value);
+                          setEstModel('');
+                        }}
+                        className="fc-input text-xs"
+                      >
+                        <option value="">Select Make</option>
+                        {uniqueMakes.map((make) => (
+                          <option key={make} value={make}>{make}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Model</label>
+                      <select
+                        value={estModel}
+                        onChange={(e) => {
+                          const modelName = e.target.value;
+                          setEstModel(modelName);
+                          const match = catalog.carModels.find(
+                            (m) => (!estMake || m.make === estMake) && m.model === modelName
+                          );
+                          if (match?.category) setEstVehicleCategory(match.category);
+                        }}
+                        className="fc-input text-xs"
+                      >
+                        <option value="">Select Model</option>
+                        {filteredModels.map((m) => (
+                          <option key={m.id} value={m.model}>
+                            {m.model}{m.category ? ` (${m.category})` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="font-bold text-slate-600 dark:text-slate-300 block mb-1">Body Type *</label>
+                      <select
+                        value={activeVehicleCategory}
+                        onChange={(e) => setEstVehicleCategory(e.target.value)}
+                        className="fc-input text-xs font-bold"
+                      >
+                        <option value="">Car Type</option>
+                        {VEHICLE_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>{cat}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <div className="flex justify-end">
-                <button
-                  type="button"
-                  onClick={() => setIsBookingModalOpen(true)}
-                  className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Calendar className="w-4 h-4" />
-                  <span>
-                    {selectedServices.length > 0
-                      ? `Book ${selectedServices.length} Service${selectedServices.length === 1 ? '' : 's'} (₹${Math.round(estimateTotal).toLocaleString('en-IN')})`
-                      : 'Book a Service / Inspection'}
-                  </span>
-                </button>
-              </div>
+              {/* STEP 3: Service Prices (gated until City + Vehicle selected) */}
+              {!hasSelectedCityAndVehicle ? (
+                <div className="p-8 rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 text-center space-y-2">
+                  <MapPin className="w-8 h-8 text-amber-500 mx-auto" />
+                  <h3 className="text-sm font-black text-slate-900 dark:text-white">
+                    {!estCityId
+                      ? 'Step 1: Choose your city or tap "Use My GPS"'
+                      : 'Step 2: Select your car make/model or body type'}
+                  </h3>
+                  <p className="text-xs text-slate-500 max-w-md mx-auto">
+                    Prices vary by city and vehicle type (Hatchback, Sedan, SUV, Luxury, etc.). Once selected above, we&apos;ll immediately show exact GST-inclusive rates available near you.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="w-6 h-6 rounded-full bg-emerald-500 text-white text-[11px] font-black flex items-center justify-center">
+                        3
+                      </span>
+                      <span className="font-black text-slate-900 dark:text-white">
+                        Prices for {selectedCity?.name}
+                        {activeVehicleCategory ? ` · ${activeVehicleCategory}` : ''}
+                        {estMake && estModel ? ` (${estMake} ${estModel})` : ''}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-500 font-medium">
+                      {visibleCatalogServices.length} service{visibleCatalogServices.length === 1 ? '' : 's'} available · All rates incl. GST
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {serviceCategories.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setEstCategoryFilter(cat)}
+                        className={`px-3 py-1.5 rounded-lg text-[11px] font-bold whitespace-nowrap cursor-pointer ${
+                          estCategoryFilter === cat
+                            ? 'bg-slate-900 text-white dark:bg-amber-500 dark:text-slate-950'
+                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {cat.replace('_', ' ')}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {visibleCatalogServices.map((svc) => {
+                      const selected = selectedServiceIds.includes(svc.id);
+                      const badgeLabel =
+                        svc.priceSource === 'CITY_VEHICLE'
+                          ? `${selectedCity?.name} · ${activeVehicleCategory}`
+                          : svc.priceSource === 'CITY'
+                          ? `${selectedCity?.name} Rate`
+                          : svc.priceSource === 'CATEGORY'
+                          ? `${activeVehicleCategory} Rate`
+                          : 'incl. GST';
+
+                      return (
+                        <button
+                          key={svc.id}
+                          type="button"
+                          onClick={() => toggleService(svc.id)}
+                          className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between gap-2 ${
+                            selected
+                              ? 'border-amber-500 bg-amber-500/10 ring-1 ring-amber-500/30'
+                              : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/50'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {svc.isFeatured && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[9px] font-black inline-flex items-center gap-0.5">
+                                    <Sparkles className="w-2.5 h-2.5" />
+                                    POPULAR
+                                  </span>
+                                )}
+                                <span className="text-[10px] font-bold text-slate-500 uppercase">
+                                  {svc.category.replace('_', ' ')} · ~{svc.estimatedHours}h
+                                </span>
+                              </div>
+                              <p className="font-black text-xs text-slate-900 dark:text-white leading-snug">
+                                {svc.title}
+                              </p>
+                              {svc.description && (
+                                <p className="text-[11px] text-slate-500 line-clamp-2">
+                                  {svc.description}
+                                </p>
+                              )}
+                            </div>
+                            <div className="text-right shrink-0">
+                              <span className="font-mono font-black text-sm text-slate-900 dark:text-white block">
+                                ₹{Math.round(svc.effectivePrice).toLocaleString('en-IN')}
+                              </span>
+                              <span className={`text-[9px] font-bold ${
+                                selected ? 'text-amber-700 dark:text-amber-300' : 'text-emerald-600 dark:text-emerald-400'
+                              }`}>
+                                {selected ? 'Selected' : badgeLabel}
+                              </span>
+                            </div>
+                          </div>
+
+                          {svc.includedFeatures && svc.includedFeatures.length > 0 && (
+                            <ul className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-0.5 text-[10px] text-slate-600 dark:text-slate-300">
+                              {svc.includedFeatures.slice(0, 3).map((feat, idx) => (
+                                <li key={idx} className="flex items-center gap-1.5">
+                                  <CheckCircle2 className="w-3 h-3 text-emerald-500 shrink-0" />
+                                  <span className="truncate">{feat}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <span className="text-xs text-slate-500">
+                      {selectedServices.length > 0
+                        ? `${selectedServices.length} service(s) selected · ~${estimateHours.toFixed(1)} hrs`
+                        : 'Tap services above to build your instant estimate.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setIsBookingModalOpen(true)}
+                      className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Calendar className="w-4 h-4" />
+                      <span>
+                        {selectedServices.length > 0
+                          ? `Book ${selectedServices.length} Service${selectedServices.length === 1 ? '' : 's'} (₹${Math.round(estimateTotal).toLocaleString('en-IN')})`
+                          : 'Book a Service / Inspection'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </section>
 
             {/* Public Enquiry Section */}

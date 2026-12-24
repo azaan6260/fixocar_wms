@@ -3869,7 +3869,12 @@ export function saveCities(cities: City[], skipPush = false) {
         client.from('cities').upsert({
           id: city.id,
           name: city.name,
-          state: city.state,
+          state: city.state || '',
+          latitude: city.latitude ?? null,
+          longitude: city.longitude ?? null,
+          service_radius_km: city.serviceRadiusKm ?? 50,
+          is_active: city.isActive ?? true,
+          updated_at: new Date().toISOString(),
         }).then(({ error }) => {
           if (error) {
             console.error('Supabase sync error (cities):', error);
@@ -3880,18 +3885,64 @@ export function saveCities(cities: City[], skipPush = false) {
   }
 }
 
-export function addCity(cityName: string, stateName?: string): City {
+export function addCity(
+  cityName: string,
+  stateName?: string,
+  options?: { latitude?: number; longitude?: number; serviceRadiusKm?: number; isActive?: boolean }
+): City {
   const cities = getCities();
   const id = `city-${Date.now()}`;
   const newCity: City = {
     id,
     name: cityName,
     state: stateName || '',
+    latitude: options?.latitude,
+    longitude: options?.longitude,
+    serviceRadiusKm: options?.serviceRadiusKm ?? 50,
+    isActive: options?.isActive ?? true,
     createdAt: new Date().toISOString().split('T')[0]
   };
   const updated = [newCity, ...cities];
   saveCities(updated);
   return newCity;
+}
+
+export async function updateCity(
+  id: string,
+  updates: Partial<Pick<City, 'name' | 'state' | 'latitude' | 'longitude' | 'serviceRadiusKm' | 'isActive'>>
+): Promise<{ success: boolean; city?: City; error?: string }> {
+  const cities = getCities();
+  const idx = cities.findIndex(c => c.id === id);
+  if (idx === -1) return { success: false, error: 'City not found.' };
+
+  const updatedCity: City = {
+    ...cities[idx],
+    ...updates,
+  };
+  const nextList = [...cities];
+  nextList[idx] = updatedCity;
+
+  // Update local immediately, then await Supabase so UI reports real DB status
+  localStorage.setItem(STORAGE_KEYS.CITIES, JSON.stringify(nextList));
+  notifyStoreChange();
+
+  const client = getSupabaseClient();
+  if (client) {
+    const { error } = await client.from('cities').update({
+      name: updatedCity.name,
+      state: updatedCity.state || '',
+      latitude: updatedCity.latitude ?? null,
+      longitude: updatedCity.longitude ?? null,
+      service_radius_km: updatedCity.serviceRadiusKm ?? 50,
+      is_active: updatedCity.isActive ?? true,
+      updated_at: new Date().toISOString(),
+    }).eq('id', id);
+    if (error) {
+      console.error('Supabase update error (cities):', error);
+      return { success: false, city: updatedCity, error: error.message };
+    }
+  }
+  return { success: true, city: updatedCity };
 }
 
 export function deleteCity(id: string) {
@@ -4275,7 +4326,12 @@ export function saveStandardJobs(jobs: StandardJob[], skipPush = false): void {
           retail_contractor_payout: j.retailContractorPayout || 0,
           cars24_painter_payout: j.cars24PainterPayout || 0,
           cars24_denter_payout: j.cars24DenterPayout || 0,
-          cars24_contractor_payout: j.cars24ContractorPayout || 0
+          cars24_contractor_payout: j.cars24ContractorPayout || 0,
+          gst_rate: j.gstRate ?? 18,
+          is_active: j.isActive ?? true,
+          show_on_website: j.showOnWebsite ?? true,
+          is_featured: j.isFeatured ?? false,
+          included_features: Array.isArray(j.includedFeatures) ? j.includedFeatures : [],
         }).then(({ error }) => {
           if (error) {
             console.error('Supabase sync error (standard_jobs):', error);

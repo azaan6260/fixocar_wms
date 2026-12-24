@@ -68,6 +68,7 @@ const RestrictedVehicleJobCardModal = lazy(() => import('./components/Restricted
 const CustomerCrmView = lazy(() => import('./components/CustomerCrmView').then(m => ({ default: m.CustomerCrmView })));
 const CustomerWebsite = lazy(() => import('./components/CustomerWebsite').then(m => ({ default: m.CustomerWebsite })));
 const CustomerRequestsInboxView = lazy(() => import('./components/CustomerRequestsInboxView').then(m => ({ default: m.CustomerRequestsInboxView })));
+const CustomerPricingManagerView = lazy(() => import('./components/CustomerPricingManagerView').then(m => ({ default: m.CustomerPricingManagerView })));
 const AppVersionModal = lazy(() => import('./components/AppVersionModal').then(m => ({ default: m.AppVersionModal })));
 const AIWorkshopAgentView = lazy(() => import('./components/AIWorkshopAgentView').then(m => ({ default: m.AIWorkshopAgentView })));
 
@@ -785,6 +786,13 @@ export default function App() {
 
         {activeTab === 'standard-jobs' && (
           <StandardJobsManagementView currentRole={currentRole} />
+        )}
+
+        {activeTab === 'city-pricing' && (
+          <CustomerPricingManagerView
+            currentRole={currentRole}
+            onNavigateCities={() => setActiveTab('workshops')}
+          />
         )}
 
         {activeTab === 'contractor-payouts' && (
