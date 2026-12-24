@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { JobCard } from '../types';
-import { getApiUrl } from '../lib/mobileBridge';
+import { invokeWorkshopAI } from '../lib/aiClient';
 import { 
   Sparkles, 
   Flame, 
@@ -83,13 +83,7 @@ export function AIPrioritySuggestionBox({
     };
 
     try {
-      const res = await fetch(getApiUrl('/api/ai-priority-suggestion'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ jobContext }),
-      });
-
-      const data = await res.json();
+      const data = await invokeWorkshopAI('ai-priority-suggestion', { jobContext });
       if (data.success && data.analysis) {
         setAnalysis(data.analysis);
       } else {
