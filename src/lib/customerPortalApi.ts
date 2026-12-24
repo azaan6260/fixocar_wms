@@ -11,12 +11,30 @@ export interface PublicServiceItem {
   estimatedHours: number;
   gstRate: number;
   hsnSacCode?: string;
+  isActive?: boolean;
+  showOnWebsite?: boolean;
+  isFeatured?: boolean;
+  includedFeatures?: string[];
+}
+
+export interface ServiceCityPriceRow {
+  id: string;
+  serviceId: string;
+  cityId: string | null;
+  vehicleCategory: string;
+  price: number;
+  isAvailable: boolean;
+  updatedBy?: string;
+  updatedAt?: string;
 }
 
 export interface PublicCityItem {
   id: string;
   name: string;
   state?: string;
+  latitude?: number;
+  longitude?: number;
+  serviceRadiusKm?: number;
 }
 
 export interface PublicWorkshopItem {
@@ -43,6 +61,7 @@ export interface PublicCatalog {
   cities: PublicCityItem[];
   workshops: PublicWorkshopItem[];
   carModels: PublicCarModelItem[];
+  cityPrices: ServiceCityPriceRow[];
 }
 
 export interface CustomerProfileRow {
@@ -192,13 +211,35 @@ function mapBookingRow(r: any): ServiceBookingRow {
 
 export async function fetchPublicCatalog(): Promise<PublicCatalog> {
   const client = getSupabaseClient();
-  if (!client) return { services: [], cities: [], workshops: [], carModels: [] };
+  if (!client) return { services: [], cities: [], workshops: [], carModels: [], cityPrices: [] };
 
-  const [servicesRes, citiesRes, workshopsRes, modelsRes] = await Promise.all([
-    client.from('public_services').select('*').eq('is_active', true).order('category').order('title'),
-    client.from('cities').select('id,name,state').eq('is_active', true).order('name'),
-    client.from('workshops').select('id,city_id,city_name,name,address,phone,gstin').eq('is_active', true).order('name'),
-    client.from('car_models').select('id,make,model,category,fuel_types,variants').order('make').order('model'),
+  const [servicesRes, citiesRes, workshopsRes, modelsRes, pricesRes] = await Promise.all([
+    client
+      .from('public_services')
+      .select('*')
+      .eq('is_active', true)
+      .eq('show_on_website', true)
+      .order('is_featured', { ascending: false })
+      .order('category')
+      .order('title'),
+    client
+      .from('cities')
+      .select('id,name,state,latitude,longitude,service_radius_km')
+      .eq('is_active', true)
+      .order('name'),
+    client
+      .from('workshops')
+      .select('id,city_id,city_name,name,address,phone,gstin')
+      .eq('is_active', true)
+      .order('name'),
+    client
+      .from('car_models')
+      .select('id,make,model,category,fuel_types,variants')
+      .order('make')
+      .order('model'),
+    client
+      .from('service_city_prices')
+      .select('id,service_id,city_id,vehicle_category,price,is_available,updated_by,updated_at'),
   ]);
 
   return {
@@ -211,11 +252,18 @@ export async function fetchPublicCatalog(): Promise<PublicCatalog> {
       estimatedHours: Number(s.estimated_hours) || 1,
       gstRate: Number(s.gst_rate) || 18,
       hsnSacCode: s.hsn_sac_code || undefined,
+      isActive: s.is_active ?? true,
+      showOnWebsite: s.show_on_website ?? true,
+      isFeatured: s.is_featured ?? false,
+      includedFeatures: Array.isArray(s.included_features) ? s.included_features : [],
     })),
     cities: (citiesRes.data || []).map((c: any) => ({
       id: c.id,
       name: c.name,
       state: c.state || undefined,
+      latitude: typeof c.latitude === 'number' ? c.latitude : undefined,
+      longitude: typeof c.longitude === 'number' ? c.longitude : undefined,
+      serviceRadiusKm: c.service_radius_km != null ? Number(c.service_radius_km) : 50,
     })),
     workshops: (workshopsRes.data || []).map((w: any) => ({
       id: w.id,
@@ -233,6 +281,16 @@ export async function fetchPublicCatalog(): Promise<PublicCatalog> {
       category: m.category || undefined,
       fuelTypes: Array.isArray(m.fuel_types) ? m.fuel_types : [],
       variants: Array.isArray(m.variants) ? m.variants : [],
+    })),
+    cityPrices: (pricesRes.data || []).map((p: any) => ({
+      id: p.id,
+      serviceId: p.service_id,
+      cityId: p.city_id || null,
+      vehicleCategory: p.vehicle_category || 'ALL',
+      price: Number(p.price) || 0,
+      isAvailable: p.is_available ?? true,
+      updatedBy: p.updated_by || undefined,
+      updatedAt: p.updated_at || undefined,
     })),
   };
 }
@@ -660,3 +718,255 @@ export async function updatePaymentSubmissionStatus(
   if (error) return { success: false, error: error.message };
   return { success: true };
 }
+
+// ============================================================
+// CITY & VEHICLE PRICING + CUSTOMER SERVICE PRODUCT CRUD
+// ============================================================
+
+export async function fetchAllCitiesForStaff(): Promise<
+  Array<PublicCityItem & { isActive: boolean }>
+> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data, error } = await client
+    .from('cities')
+    .select('id,name,state,latitude,longitude,service_radius_km,is_active')
+    .order('name');
+  if (error || !data) return [];
+  return data.map((c: any) => ({
+    id: c.id,
+    name: c.name,
+    state: c.state || undefined,
+    latitude: typeof c.latitude === 'number' ? c.latitude : undefined,
+    longitude: typeof c.longitude === 'number' ? c.longitude : undefined,
+    serviceRadiusKm: c.service_radius_km != null ? Number(c.service_radius_km) : 50,
+    isActive: c.is_active ?? true,
+  }));
+}
+
+export async function fetchAllServiceProductsForStaff(): Promise<PublicServiceItem[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  // public_services is trigger-synced from standard_jobs and readable by both Admin and Manager without exposing B2B/contractor payouts.
+  const { data, error } = await client
+    .from('public_services')
+    .select('*')
+    .order('is_featured', { ascending: false })
+    .order('category')
+    .order('title');
+  if (error || !data) return [];
+  return data.map((s: any) => ({
+    id: s.id,
+    title: s.title,
+    category: s.category || 'SERVICE',
+    description: s.description || undefined,
+    retailPrice: Number(s.retail_price) || 0,
+    estimatedHours: Number(s.estimated_hours) || 1,
+    gstRate: Number(s.gst_rate) || 18,
+    hsnSacCode: s.hsn_sac_code || undefined,
+    isActive: s.is_active ?? true,
+    showOnWebsite: s.show_on_website ?? true,
+    isFeatured: s.is_featured ?? false,
+    includedFeatures: Array.isArray(s.included_features) ? s.included_features : [],
+  }));
+}
+
+export async function fetchAllCityPrices(): Promise<ServiceCityPriceRow[]> {
+  const client = getSupabaseClient();
+  if (!client) return [];
+  const { data, error } = await client
+    .from('service_city_prices')
+    .select('id,service_id,city_id,vehicle_category,price,is_available,updated_by,updated_at');
+  if (error || !data) return [];
+  return data.map((p: any) => ({
+    id: p.id,
+    serviceId: p.service_id,
+    cityId: p.city_id || null,
+    vehicleCategory: p.vehicle_category || 'ALL',
+    price: Number(p.price) || 0,
+    isAvailable: p.is_available ?? true,
+    updatedBy: p.updated_by || undefined,
+    updatedAt: p.updated_at || undefined,
+  }));
+}
+
+export function buildCityPriceId(
+  serviceId: string,
+  cityId: string | null,
+  vehicleCategory: string
+): string {
+  const cKey = cityId ? cityId.replace(/[^a-zA-Z0-9_-]/g, '') : 'ALL_CITIES';
+  const vKey = vehicleCategory.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase();
+  return `scp__${serviceId}__${cKey}__${vKey}`;
+}
+
+export async function upsertCityPriceRow(params: {
+  serviceId: string;
+  cityId: string | null;
+  vehicleCategory: string;
+  price: number;
+  isAvailable: boolean;
+  updatedBy?: string;
+}): Promise<{ success: boolean; row?: ServiceCityPriceRow; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Database not connected.' };
+  const safePrice = Math.max(0, Math.round(Number(params.price) || 0));
+  const id = buildCityPriceId(params.serviceId, params.cityId, params.vehicleCategory);
+  const nowIso = new Date().toISOString();
+
+  const { data, error } = await client
+    .from('service_city_prices')
+    .upsert(
+      {
+        id,
+        service_id: params.serviceId,
+        city_id: params.cityId,
+        vehicle_category: params.vehicleCategory,
+        price: safePrice,
+        is_available: params.isAvailable,
+        updated_by: params.updatedBy || null,
+        updated_at: nowIso,
+      },
+      { onConflict: 'service_id,city_id,vehicle_category' }
+    )
+    .select('id,service_id,city_id,vehicle_category,price,is_available,updated_by,updated_at')
+    .single();
+
+  if (error) return { success: false, error: error.message };
+  return {
+    success: true,
+    row: {
+      id: data.id,
+      serviceId: data.service_id,
+      cityId: data.city_id || null,
+      vehicleCategory: data.vehicle_category,
+      price: Number(data.price) || 0,
+      isAvailable: data.is_available ?? true,
+      updatedBy: data.updated_by || undefined,
+      updatedAt: data.updated_at || undefined,
+    },
+  };
+}
+
+export async function bulkUpsertCityPrices(
+  rows: Array<{
+    serviceId: string;
+    cityId: string | null;
+    vehicleCategory: string;
+    price: number;
+    isAvailable: boolean;
+    updatedBy?: string;
+  }>
+): Promise<{ success: boolean; count?: number; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Database not connected.' };
+  if (rows.length === 0) return { success: true, count: 0 };
+
+  const nowIso = new Date().toISOString();
+  const payload = rows.map((r) => ({
+    id: buildCityPriceId(r.serviceId, r.cityId, r.vehicleCategory),
+    service_id: r.serviceId,
+    city_id: r.cityId,
+    vehicle_category: r.vehicleCategory,
+    price: Math.max(0, Math.round(Number(r.price) || 0)),
+    is_available: r.isAvailable,
+    updated_by: r.updatedBy || null,
+    updated_at: nowIso,
+  }));
+
+  const { error } = await client
+    .from('service_city_prices')
+    .upsert(payload, { onConflict: 'service_id,city_id,vehicle_category' });
+
+  if (error) return { success: false, error: error.message };
+  return { success: true, count: payload.length };
+}
+
+export async function deleteCityPriceRow(id: string): Promise<{ success: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Database not connected.' };
+  const { error } = await client.from('service_city_prices').delete().eq('id', id);
+  if (error) return { success: false, error: error.message };
+  return { success: true };
+}
+
+export async function saveServiceProductForAdmin(params: {
+  id?: string;
+  title: string;
+  category: string;
+  description?: string;
+  retailPrice: number;
+  estimatedHours: number;
+  gstRate: number;
+  hsnSacCode?: string;
+  isActive: boolean;
+  showOnWebsite: boolean;
+  isFeatured: boolean;
+  includedFeatures: string[];
+}): Promise<{ success: boolean; service?: PublicServiceItem; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Database not connected.' };
+
+  const isEdit = Boolean(params.id);
+  const id = params.id || `std-svc-${Date.now()}`;
+  const cleanTitle = params.title.trim();
+  const safePrice = Math.max(0, Math.round(Number(params.retailPrice) || 0));
+  const safeHours = Math.max(0.25, Number(params.estimatedHours) || 1);
+  const safeGst = Number(params.gstRate) || 18;
+  const cleanFeatures = params.includedFeatures.map((f) => f.trim()).filter(Boolean);
+
+  if (!cleanTitle) return { success: false, error: 'Service name is required.' };
+
+  const baseFields = {
+    title: cleanTitle,
+    category: params.category,
+    description: params.description?.trim() || null,
+    default_price: safePrice,
+    retail_price: safePrice,
+    estimated_hours: safeHours,
+    gst_rate: safeGst,
+    hsn_sac_code: params.hsnSacCode?.trim() || '998729',
+    is_active: params.isActive,
+    show_on_website: params.showOnWebsite,
+    is_featured: params.isFeatured,
+    included_features: cleanFeatures,
+  };
+
+  const { error } = isEdit
+    ? await client.from('standard_jobs').update(baseFields).eq('id', id)
+    : await client.from('standard_jobs').insert({
+        id,
+        ...baseFields,
+        cars24_price: safePrice,
+        is_contract_basis: false,
+        requires_customer_approval: false,
+      });
+  if (error) return { success: false, error: error.message };
+
+  return {
+    success: true,
+    service: {
+      id,
+      title: cleanTitle,
+      category: params.category,
+      description: params.description?.trim() || undefined,
+      retailPrice: safePrice,
+      estimatedHours: safeHours,
+      gstRate: safeGst,
+      hsnSacCode: params.hsnSacCode?.trim() || '998729',
+      isActive: params.isActive,
+      showOnWebsite: params.showOnWebsite,
+      isFeatured: params.isFeatured,
+      includedFeatures: cleanFeatures,
+    },
+  };
+}
+
+export async function deleteServiceProductForAdmin(id: string): Promise<{ success: boolean; error?: string }> {
+  const client = getSupabaseClient();
+  if (!client) return { success: false, error: 'Database not connected.' };
+  const { error } = await client.from('standard_jobs').delete().eq('id', id);
+  if (error) return { success: false, error: error.message };
+  return { success: true };
+}
+

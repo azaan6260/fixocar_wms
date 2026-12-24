@@ -1,16 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { UserRole, City, Workshop, Employee } from '../types';
 import { 
-  getCities, addCity, deleteCity,
+  getCities, addCity, updateCity, deleteCity,
   getWorkshops, addWorkshop, updateWorkshop, deleteWorkshop,
   getEmployees, updateEmployee,
   clearAllDemoData, resetToDefaultMockData, subscribeToStore, dispatchToastNotification
 } from '../lib/storage';
+import { getBrowserCoordinates } from '../lib/cityGeo';
 import { syncFromSupabase, pushLocalDataToSupabase } from '../lib/syncService';
 import { 
   Building2, MapPin, Plus, Trash2, Edit2, ShieldCheck, 
   Car, Check, Users, RefreshCw, AlertTriangle, Phone, CheckCircle2,
-  UploadCloud, DownloadCloud, Database
+  UploadCloud, DownloadCloud, Database, LocateFixed
 } from 'lucide-react';
 
 interface CityWorkshopManagementProps {
@@ -27,10 +28,16 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
   const [selectedCityId, setSelectedCityId] = useState<string>('ALL');
   const [isSyncing, setIsSyncing] = useState(false);
 
-  // Form states for new City
+  // Form states for creating / editing City
   const [showAddCity, setShowAddCity] = useState(false);
+  const [editingCityId, setEditingCityId] = useState<string | null>(null);
   const [newCityName, setNewCityName] = useState('');
   const [newCityState, setNewCityState] = useState('');
+  const [newCityLat, setNewCityLat] = useState('');
+  const [newCityLng, setNewCityLng] = useState('');
+  const [newCityRadius, setNewCityRadius] = useState('50');
+  const [newCityActive, setNewCityActive] = useState(true);
+  const [isLocatingCity, setIsLocatingCity] = useState(false);
 
   // Form states for new Workshop
   const [showAddWorkshop, setShowAddWorkshop] = useState(false);
@@ -125,22 +132,105 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
     }
   };
 
-  const handleAddCitySubmit = (e: React.FormEvent) => {
+  const resetCityForm = () => {
+    setEditingCityId(null);
+    setNewCityName('');
+    setNewCityState('');
+    setNewCityLat('');
+    setNewCityLng('');
+    setNewCityRadius('50');
+    setNewCityActive(true);
+    setShowAddCity(false);
+  };
+
+  const openEditCity = (city: City) => {
+    setEditingCityId(city.id);
+    setNewCityName(city.name);
+    setNewCityState(city.state || '');
+    setNewCityLat(typeof city.latitude === 'number' ? String(city.latitude) : '');
+    setNewCityLng(typeof city.longitude === 'number' ? String(city.longitude) : '');
+    setNewCityRadius(String(city.serviceRadiusKm ?? 50));
+    setNewCityActive(city.isActive ?? true);
+    setShowAddCity(true);
+  };
+
+  const handleUseMyGpsForCity = async () => {
+    setIsLocatingCity(true);
+    const res = await getBrowserCoordinates();
+    setIsLocatingCity(false);
+    if (!('lat' in res)) {
+      dispatchToastNotification({
+        type: 'WARNING',
+        title: 'GPS Unavailable',
+        message: res.message,
+      });
+      return;
+    }
+    setNewCityLat(res.lat.toFixed(4));
+    setNewCityLng(res.lng.toFixed(4));
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'GPS Captured',
+      message: `Coordinates set to ${res.lat.toFixed(4)}, ${res.lng.toFixed(4)}.`,
+    });
+  };
+
+  const handleAddCitySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSuperAdmin) {
+    if (!isAdmin) {
       dispatchToastNotification({
         type: 'WARNING',
         title: 'Permission Denied',
-        message: 'Only Superadmin can add new operational cities.',
+        message: 'Only Admins can add or edit operational cities.',
       });
       return;
     }
     if (!newCityName.trim()) return;
-    const createdCity = addCity(newCityName.trim(), newCityState.trim());
-    setNewCityName('');
-    setNewCityState('');
-    setShowAddCity(false);
-    
+
+    const latVal = newCityLat.trim() !== '' ? Number(newCityLat) : undefined;
+    const lngVal = newCityLng.trim() !== '' ? Number(newCityLng) : undefined;
+    const radiusVal = Number(newCityRadius) > 0 ? Number(newCityRadius) : 50;
+
+    if (editingCityId) {
+      const res = await updateCity(editingCityId, {
+        name: newCityName.trim(),
+        state: newCityState.trim(),
+        latitude: latVal !== undefined && Number.isFinite(latVal) ? latVal : undefined,
+        longitude: lngVal !== undefined && Number.isFinite(lngVal) ? lngVal : undefined,
+        serviceRadiusKm: radiusVal,
+        isActive: newCityActive,
+      });
+      if (!res.success) {
+        dispatchToastNotification({
+          type: 'WARNING',
+          title: 'City Update Warning',
+          message: res.error || 'Saved locally, but Supabase update failed.',
+        });
+      } else {
+        dispatchToastNotification({
+          type: 'SUCCESS',
+          title: 'City Updated',
+          message: `${newCityName.trim()} updated in database.`,
+        });
+      }
+      resetCityForm();
+      refreshData();
+      return;
+    }
+
+    const createdCity = addCity(newCityName.trim(), newCityState.trim(), {
+      latitude: latVal !== undefined && Number.isFinite(latVal) ? latVal : undefined,
+      longitude: lngVal !== undefined && Number.isFinite(lngVal) ? lngVal : undefined,
+      serviceRadiusKm: radiusVal,
+      isActive: newCityActive,
+    });
+    resetCityForm();
+    dispatchToastNotification({
+      type: 'SUCCESS',
+      title: 'City Added',
+      message: `${createdCity.name} is now live for workshops and customer pricing.`,
+    });
+
     // Automatically select newly created city for new workshop creation
     if (createdCity && createdCity.id) {
       setNewWsCityId(createdCity.id);
@@ -149,11 +239,11 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
   };
 
   const handleDeleteCityClick = (id: string, name: string) => {
-    if (!isSuperAdmin) {
+    if (!isAdmin) {
       dispatchToastNotification({
         type: 'WARNING',
         title: 'Permission Denied',
-        message: 'Only Superadmin can delete cities.',
+        message: 'Only Admins can delete cities.',
       });
       return;
     }
@@ -391,9 +481,12 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
         )}
 
         {activeTab === 'CITIES' && (
-          isSuperAdmin ? (
+          isAdmin ? (
             <button
-              onClick={() => setShowAddCity(true)}
+              onClick={() => {
+                resetCityForm();
+                setShowAddCity(true);
+              }}
               className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shadow-sm"
             >
               <Plus className="w-4 h-4" />
@@ -401,7 +494,7 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
             </button>
           ) : (
             <span className="text-[11px] font-bold text-slate-500 bg-slate-100 dark:bg-slate-800 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700">
-              🔒 Superadmin adds cities
+              🔒 Admin manages cities
             </span>
           )
         )}
@@ -413,11 +506,22 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
           
           {showAddCity && (
             <form onSubmit={handleAddCitySubmit} className="bg-slate-50 dark:bg-slate-800/80 p-4 rounded-2xl border border-slate-200 dark:border-slate-700 space-y-4 animate-in fade-in">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                <MapPin className="w-4 h-4 text-blue-600" />
-                Add New Operational City
-              </h3>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                  <MapPin className="w-4 h-4 text-blue-600" />
+                  {editingCityId ? `Edit City: ${newCityName}` : 'Add New Operational City'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => void handleUseMyGpsForCity()}
+                  disabled={isLocatingCity}
+                  className="px-3 py-1 rounded-xl bg-blue-500/10 hover:bg-blue-500/20 text-blue-600 dark:text-blue-400 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <LocateFixed className={`w-3.5 h-3.5 ${isLocatingCity ? 'animate-pulse' : ''}`} />
+                  {isLocatingCity ? 'Detecting GPS...' : 'Use My Current GPS'}
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">City Name *</label>
                   <input
@@ -433,27 +537,71 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
                   <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">State / Region</label>
                   <input
                     type="text"
-                    placeholder="e.g. Rajasthan, Uttar Pradesh"
+                    placeholder="e.g. Rajasthan, UP"
                     value={newCityState}
                     onChange={e => setNewCityState(e.target.value)}
                     className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
                   />
                 </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Latitude (GPS)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 22.7196"
+                    value={newCityLat}
+                    onChange={e => setNewCityLat(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Longitude (GPS)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    placeholder="e.g. 75.8577"
+                    value={newCityLng}
+                    onChange={e => setNewCityLng(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">GPS Radius (km)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={300}
+                    value={newCityRadius}
+                    onChange={e => setNewCityRadius(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono text-slate-900 dark:text-white"
+                  />
+                </div>
               </div>
-              <div className="flex items-center gap-2 justify-end">
-                <button
-                  type="button"
-                  onClick={() => setShowAddCity(false)}
-                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-1.5 rounded-xl text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 shadow-sm"
-                >
-                  Save City
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={newCityActive}
+                    onChange={e => setNewCityActive(e.target.checked)}
+                    className="rounded"
+                  />
+                  Active on Customer Website &amp; GPS Detection
+                </label>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={resetCityForm}
+                    className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-4 py-1.5 rounded-xl text-xs font-bold bg-blue-600 text-white hover:bg-blue-700 shadow-sm"
+                  >
+                    {editingCityId ? 'Update City' : 'Save City'}
+                  </button>
+                </div>
               </div>
             </form>
           )}
@@ -471,33 +619,62 @@ export function CityWorkshopManagementView({ currentRole, onNavigateEmployees }:
               {cities.map(city => {
                 const cityWorkshops = workshops.filter(w => w.cityId === city.id || w.cityName === city.name);
                 const cars24Count = cityWorkshops.filter(w => w.isCars24Partner).length;
+                const hasGps = typeof city.latitude === 'number' && typeof city.longitude === 'number';
 
                 return (
                   <div key={city.id} className="bg-white dark:bg-slate-900 rounded-2xl p-5 border border-slate-200 dark:border-slate-800 shadow-xs flex flex-col justify-between">
                     <div>
-                      <div className="flex items-center justify-between mb-2">
+                      <div className="flex items-start justify-between gap-2 mb-2">
                         <div className="flex items-center gap-2">
                           <div className="p-2 rounded-xl bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-bold">
                             <MapPin className="w-5 h-5" />
                           </div>
                           <div>
-                            <h4 className="font-extrabold text-slate-900 dark:text-white text-base">{city.name}</h4>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h4 className="font-extrabold text-slate-900 dark:text-white text-base">{city.name}</h4>
+                              {city.isActive === false && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300 text-[9px] font-bold">
+                                  INACTIVE
+                                </span>
+                              )}
+                            </div>
                             <p className="text-[11px] text-slate-500 dark:text-slate-400">{city.state || 'India'}</p>
                           </div>
                         </div>
 
                         {isAdmin && (
-                          <button
-                            onClick={() => handleDeleteCityClick(city.id, city.name)}
-                            className="p-1.5 text-slate-400 hover:text-red-500 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                            title="Delete City"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              onClick={() => openEditCity(city)}
+                              className="p-1.5 text-slate-400 hover:text-blue-600 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                              title="Edit City & GPS"
+                            >
+                              <Edit2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => handleDeleteCityClick(city.id, city.name)}
+                              className="p-1.5 text-slate-400 hover:text-red-500 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                              title="Delete City"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         )}
                       </div>
 
-                      <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                      <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800/80 space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
+                        <div className="flex items-center justify-between">
+                          <span>GPS Matching:</span>
+                          {hasGps ? (
+                            <span className="font-bold text-emerald-600 dark:text-emerald-400 font-mono text-[11px]">
+                              Ready · {city.serviceRadiusKm ?? 50} km
+                            </span>
+                          ) : (
+                            <span className="font-bold text-amber-600 dark:text-amber-400 text-[11px]">
+                              No GPS Set
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center justify-between">
                           <span>Total Workshops:</span>
                           <span className="font-bold text-slate-900 dark:text-white">{cityWorkshops.length}</span>

@@ -29,6 +29,10 @@ export interface City {
   id: string;
   name: string;
   state?: string;
+  latitude?: number;
+  longitude?: number;
+  serviceRadiusKm?: number;
+  isActive?: boolean;
   createdAt?: string;
 }
 
@@ -611,6 +615,11 @@ export interface StandardJob {
   cars24PartPrice?: number;
   cars24LabourPrice?: number;
   isTaxInclusive?: boolean;
+  isActive?: boolean;
+  gstRate?: number;
+  showOnWebsite?: boolean;
+  isFeatured?: boolean;
+  includedFeatures?: string[];
 }
 
 export interface StandardServicePackage {
@@ -963,6 +972,7 @@ export function normalizeTabId(tabId: string): string {
   if (lower === 'customer-portal' || lower === 'customer_portal') return 'customer-portal';
   if (lower === 'customers' || lower === 'crm' || lower === 'vehicles') return 'customers';
   if (lower === 'online-requests' || lower === 'bookings' || lower === 'enquiries') return 'online-requests';
+  if (lower === 'city-pricing' || lower === 'city_pricing' || lower === 'service-pricing' || lower === 'website-services') return 'city-pricing';
   if (lower === 'ai-agent' || lower === 'ai_agent' || lower === 'ai' || lower === 'chatbot') return 'ai-agent';
   return lower;
 }
@@ -988,6 +998,7 @@ export function isTabAllowedForRole(role: UserRole, tabId: string): boolean {
       'car-models',
       'customers',
       'online-requests',
+      'city-pricing',
       'job-cards',
       'job-cards-history',
       'status-pipeline',
